@@ -23,6 +23,7 @@ ENV LOCAL_DEMO_SUPABASE_PROXY=$LOCAL_DEMO_SUPABASE_PROXY
 ENV SUPABASE_PROXY_TARGET=$SUPABASE_PROXY_TARGET
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
+COPY --from=dependencies /app/public/pdf.worker.min.mjs ./public/pdf.worker.min.mjs
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runner
