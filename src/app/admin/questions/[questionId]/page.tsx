@@ -4,6 +4,7 @@ import { QuestionDraftEditor } from "@/components/admin/question-draft-editor";
 import { PaperPanel, ProductPage, ProductSection } from "@/components/product-page";
 import { AdminNavigation } from "@/components/admin/admin-navigation";
 import { requireStaff } from "@/lib/auth";
+import { QuestionRevisionActions } from "@/components/admin/question-revision-actions";
 
 export const dynamic = "force-dynamic";
 
@@ -66,6 +67,10 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
   const question = questionData as Question | null;
   const isAdmin = roleRows?.some((row) => row.role === "admin") ?? false;
   const canEdit = question?.status === "draft" && (isAdmin || (role === "content_editor" && question.authored_by === user.id));
+  const canManage = Boolean(question && (isAdmin || (role === "content_editor" && question.authored_by === user.id)));
+  const { data: revisionHistory, error: revisionHistoryError } = question
+    ? await supabase.from("questions").select("id,revision,status,created_at,authored_by").eq("content_key", question.content_key).order("revision", { ascending: false }).limit(50)
+    : { data: [], error: null };
   let editData: { question: Question; answer_key: AnswerKey } | null = null;
   let editError = false;
   let skillTags: string[] = [];
@@ -98,7 +103,8 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
             <div className="review-queue__content" lang="ja"><strong>Prompt</strong><p className="question-draft-preview">{contentText(question.prompt)}</p><strong>Options</strong><ol type="A">{(Array.isArray(question.options) ? question.options : []).map((option, index) => { const item = option as Record<string, unknown>; return <li key={`${question.id}-option-${index}`}><span>{contentText(item.content ?? item.text)}</span><code>{String(item.id ?? "")}</code></li>; })}</ol></div>
             <div className="review-queue__provenance"><strong>Source: {question.source_type.replaceAll("_", " ")}</strong><p>Reference: {question.source_reference || "Original content"}</p><p>Rights notes: {question.rights_notes || "Authored as original platform content"}</p><p>Author account: <code>{question.authored_by}</code></p></div>
             {question.status === "needs_review" && (role === "reviewer" || isAdmin) ? <p><Link className="btn btn--primary" href="/admin/reviews">Open reviewer queue</Link></p> : null}
-            {question.status !== "draft" ? <p className="section-note">This revision is no longer editable. Create a new revision if its published content needs a correction.</p> : null}
+            {question.status !== "draft" ? <p className="section-note">This revision is immutable. New revisions preserve this record and every published exam snapshot.</p> : null}
+            {canManage ? <><h2>Revision history and actions</h2>{revisionHistoryError ? <p className="inline-notice">Revision history could not be loaded: {revisionHistoryError.message}</p> : <ol className="question-revision-history">{(revisionHistory ?? []).map((revision) => <li key={revision.id} aria-current={revision.id === question.id ? "page" : undefined}><Link href={`/admin/questions/${revision.id}`}>Revision {revision.revision}</Link><span className="status-chip status-chip--muted">{revision.status.replaceAll("_", " ")}</span><time dateTime={revision.created_at}>{prettyDate(revision.created_at)}</time></li>)}</ol>}<QuestionRevisionActions questionId={question.id} status={question.status} canManage={canManage} /></> : null}
             {canEdit ? editError || !editData ? <p className="inline-notice">Draft editing is unavailable. Confirm migration 028 and the author/admin permission.</p> : <><h2>Edit draft</h2>{skillTagsError ? <p className="inline-notice">Skill tags could not be loaded. Save and submit are disabled to protect the existing tag list.</p> : null}<QuestionDraftEditor question={editData.question} answerKey={editData.answer_key} skillTags={skillTags} canAttachAssets={question.authored_by === user.id} tagsAvailable={!skillTagsError} /></> : null}
           </>}
         </PaperPanel>
