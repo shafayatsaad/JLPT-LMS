@@ -16,6 +16,7 @@ export default defineConfig([
     "test-results/**",
     ".taste-skill/**",
     "public/assets/**",
+    "public/pdf.worker.min.mjs",
     "scripts/**/*.cjs",
   ]),
 ]);
