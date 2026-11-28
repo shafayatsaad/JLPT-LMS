@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   distDir: process.env.JLPT_NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
   reactStrictMode: true,
+  ...(process.env.LOCAL_DEMO_SUPABASE_PROXY === "true"
+    ? { experimental: { proxyClientMaxBodySize: "110mb" } }
+    : {}),
   async rewrites() {
     if (process.env.LOCAL_DEMO_SUPABASE_PROXY !== "true") return [];
 
