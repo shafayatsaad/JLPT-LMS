@@ -44,7 +44,11 @@ export async function requireStaff(roles: string[], nextPath: string) {
     .from("user_roles")
     .select("role")
     .eq("user_id", user.id);
-  const role = data?.find((row) => roles.includes(row.role))?.role ?? null;
+  const assignedRoles = new Set((data ?? []).map((row) => row.role));
+  // Use the caller's order as its explicit privilege preference. Database row
+  // order is unspecified, so an administrator with several roles must not
+  // randomly receive the narrower content-editor view.
+  const role = roles.find((candidate) => assignedRoles.has(candidate)) ?? null;
 
   if (!role) redirect("/dashboard?notice=staff-access-required");
   await requireStaffMfa(supabase, nextPath);

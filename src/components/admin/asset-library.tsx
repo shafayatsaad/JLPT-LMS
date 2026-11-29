@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { QuestionSetMediaReviewActions } from "@/components/admin/question-set-media-review-actions";
 
 export type AssetLibraryQuestion = { id: string; level: string; section: string; status: string; authored_by: string; purpose: string };
 export type AssetLibraryDraftQuestion = { id: string; level: string; section: string };
@@ -24,7 +25,7 @@ export type AssetLibraryRow = {
   exams: AssetLibraryExam[];
 };
 
-const maxBytes = 25 * 1024 * 1024;
+const maxBytes = 50 * 1024 * 1024;
 const mediaTypes = new Set(["audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/webm", "image/jpeg", "image/png", "image/webp"]);
 
 function formatBytes(value: number | null) {
@@ -33,10 +34,10 @@ function formatBytes(value: number | null) {
 }
 
 function formatDate(value: string) {
-  return new Date(value).toLocaleString("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+  return new Date(value).toLocaleString("en", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka" });
 }
 
-export function AssetLibrary({ rows, userId, isAdmin, canManage, draftQuestions }: { rows: AssetLibraryRow[]; userId: string; isAdmin: boolean; canManage: boolean; draftQuestions: AssetLibraryDraftQuestion[] }) {
+export function AssetLibrary({ rows, userId, isAdmin, canManage, canReview, draftQuestions }: { rows: AssetLibraryRow[]; userId: string; isAdmin: boolean; canManage: boolean; canReview: boolean; draftQuestions: AssetLibraryDraftQuestion[] }) {
   const router = useRouter();
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [editingId, setEditingId] = useState("");
@@ -85,12 +86,23 @@ export function AssetLibrary({ rows, userId, isAdmin, canManage, draftQuestions 
     else { setNotice("File details saved and recorded in the audit log."); setEditingId(""); router.refresh(); }
   }
 
+  async function submitForReview(row: AssetLibraryRow) {
+    if (row.status !== "draft" || !canManageRow(row) || busyId) return;
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) return setError("Your staff session is unavailable. Sign in again.");
+    setBusyId(row.id); setError(""); setNotice("");
+    const { error: rpcError } = await supabase.rpc("submit_content_asset_for_review", { p_asset_id: row.id });
+    setBusyId("");
+    if (rpcError) setError(rpcError.message);
+    else { setNotice("Asset submitted. A different reviewer must approve it before it can be used in an exam."); router.refresh(); }
+  }
+
   async function replaceFile(row: AssetLibraryRow, file: File | undefined) {
     if (!file) return;
     if (row.status !== "draft" || !canManageRow(row)) return setError("Only the uploader or an administrator can replace an unreviewed draft file.");
     if (!mediaTypes.has(file.type)) return setError("Use MP3, MP4, AAC, OGG, WAV, WebM, JPEG, PNG or WebP media.");
     if (file.type !== row.media_type) return setError("The replacement must use the same file type so the question and exam media stay compatible.");
-    if (file.size < 1 || file.size > maxBytes) return setError("The replacement must be between 1 byte and 25 MB.");
+    if (file.size < 1 || file.size > maxBytes) return setError("The replacement must be between 1 byte and 50 MB.");
     if (!window.confirm(`Replace the private file for ${row.file_name ?? row.storage_path.split("/").at(-1)}? This updates every draft question currently linked to it.`)) return;
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return setError("Your staff session is unavailable. Sign in again.");
@@ -120,7 +132,7 @@ export function AssetLibrary({ rows, userId, isAdmin, canManage, draftQuestions 
   }
 
   async function deleteUnusedFile(row: AssetLibraryRow) {
-    if (row.questions.length || !canManageRow(row) || !["draft", "retired"].includes(row.status)) return;
+    if (row.questions.length || row.exams.length || !canManageRow(row) || !["draft", "retired"].includes(row.status)) return;
     if (!window.confirm(`Delete ${row.file_name ?? row.storage_path.split("/").at(-1)}? The private file will be removed; an archived metadata record will remain for audit history.`)) return;
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return setError("Your staff session is unavailable. Sign in again.");
@@ -136,7 +148,7 @@ export function AssetLibrary({ rows, userId, isAdmin, canManage, draftQuestions 
   return <div className="asset-library">
     {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
     {notice ? <p className="form-message form-message--success" role="status">{notice}</p> : null}
-    {!rows.length ? <div className="empty-state"><p>No media assets match these filters.</p><Link className="text-link" href="/admin/questions/new">Upload media with a question draft</Link></div> : rows.map((row) => (
+    {!rows.length ? <div className="empty-state"><p>No media assets match these filters.</p><Link className="text-link" href="/admin/questions/new">Upload media with a question set</Link></div> : rows.map((row) => (
       <article className="asset-library__item" key={row.id}>
         <header className="asset-library__header">
           <div><span className="status-chip">{row.status.replaceAll("_", " ")}</span> <span className="status-chip status-chip--muted">{row.processing_status}</span><h3>{row.file_name ?? row.storage_path.split("/").at(-1)}</h3></div>
@@ -156,19 +168,21 @@ export function AssetLibrary({ rows, userId, isAdmin, canManage, draftQuestions 
         </div>
         <div className="asset-library__links"><strong>Linked questions</strong>{row.questions.length ? <ul>{row.questions.map((question) => <li key={`${question.id}:${question.purpose}`}><Link className="text-link" href={`/admin/questions/${question.id}`}>{question.level} · {question.section} · {question.id.slice(0, 8)}</Link><span>{question.status.replaceAll("_", " ")} · {question.purpose.replaceAll("_", " ")}</span>{question.status === "draft" && (isAdmin || question.authored_by === userId) ? <button className="text-link" type="button" disabled={busyId === row.id} onClick={() => void unlink(row, question)}>Unlink</button> : null}</li>)}</ul> : <p>No question links.</p>}</div>
         <div className="asset-library__links"><strong>Linked exams</strong>{row.exams.length ? <ul>{row.exams.map((exam) => <li key={`${exam.form_code}:${exam.status}`}><span>{exam.form_code}</span><span>{exam.status}</span></li>)}</ul> : <p>No exam forms reference this file.</p>}</div>
+        {canReview && row.status === "needs_review" && (isAdmin || row.uploaded_by !== userId) ? <QuestionSetMediaReviewActions assetId={row.id} fileName={row.file_name ?? row.storage_path.split("/").at(-1) ?? "media file"} isAdmin={isAdmin} /> : null}
         {canManageRow(row) || canLinkRow(row) ? <div className="asset-library__actions">
           {canLinkRow(row) && draftQuestions.length && row.status !== "retired" ? <div className="asset-library__link-form"><label>Link to a draft question<select value={linkTargets[row.id] ?? ""} onChange={(event) => setLinkTargets((values) => ({ ...values, [row.id]: event.target.value }))}><option value="">Choose question</option>{draftQuestions.filter((question) => !row.questions.some((linked) => linked.id === question.id && linked.purpose === (linkPurposes[row.id] ?? (row.media_type.startsWith("audio/") ? "question_audio" : "question_image")))).map((question) => <option key={question.id} value={question.id}>{question.level} · {question.section} · {question.id.slice(0, 8)}</option>)}</select></label><label>Purpose<select value={linkPurposes[row.id] ?? (row.media_type.startsWith("audio/") ? "question_audio" : "question_image")} onChange={(event) => setLinkPurposes((values) => ({ ...values, [row.id]: event.target.value }))}>{row.media_type.startsWith("audio/") ? <><option value="question_audio">Question audio</option><option value="stimulus_audio">Shared stimulus audio</option></> : <><option value="question_image">Question image</option><option value="stimulus_image">Shared stimulus image</option></>}</select></label><button className="btn btn--secondary" type="button" disabled={busyId === row.id || !linkTargets[row.id]} onClick={() => void linkToDraft(row)}>{busyId === row.id ? "Linking…" : "Link file"}</button></div> : null}
           {canManageRow(row) ? <>
           {row.status === "draft" ? <>
+            <button className="btn btn--primary" type="button" disabled={busyId === row.id} onClick={() => void submitForReview(row)}>{busyId === row.id ? "Submitting…" : "Submit asset for review"}</button>
             <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => { setEditingId(editingId === row.id ? "" : row.id); setFileNames((values) => ({ ...values, [row.id]: row.file_name ?? "" })); }}>Edit details</button>
             <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => inputRefs.current[row.id]?.click()}>Replace draft file</button>
             <input ref={(node) => { inputRefs.current[row.id] = node; }} className="sr-only" aria-label={`Choose a replacement for ${row.file_name ?? "question file"}`} type="file" accept="audio/*,image/jpeg,image/png,image/webp" disabled={busyId === row.id} onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ""; void replaceFile(row, file); }} />
           </> : null}
-          {row.questions.length === 0 && ["draft", "retired"].includes(row.status) ? <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void deleteUnusedFile(row)}>{busyId === row.id ? "Removing…" : row.status === "retired" ? "Retry file removal" : "Delete unused file"}</button> : null}
+          {row.questions.length === 0 && row.exams.length === 0 && ["draft", "retired"].includes(row.status) ? <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void deleteUnusedFile(row)}>{busyId === row.id ? "Removing…" : row.status === "retired" ? "Retry file removal" : "Delete unused file"}</button> : null}
           </> : null}
         </div> : null}
         {editingId === row.id ? <div className="asset-library__edit"><label>Display filename<input maxLength={240} value={fileNames[row.id] ?? ""} onChange={(event) => setFileNames((values) => ({ ...values, [row.id]: event.target.value }))} /></label><button className="btn btn--primary" type="button" disabled={busyId === row.id} onClick={() => void saveFileName(row)}>{busyId === row.id ? "Saving…" : "Save file details"}</button></div> : null}
-        {row.status !== "draft" ? <p className="section-note">Reviewed media is immutable. Replace it by creating a new question revision and uploading a new asset.</p> : null}
+        {row.exams.length ? <p className="section-note">This media is referenced by an exam form and is protected from deletion so existing exam content keeps working. Unassign it from an editable draft form first; published forms keep their approved media.</p> : row.status !== "draft" ? <p className="section-note">Reviewed media is immutable. Replace it by creating a new question revision and uploading a new asset.</p> : row.questions.length ? <p className="section-note">This file is linked to a question. Unlink it from all draft questions before deleting the unused file.</p> : null}
       </article>
     ))}
   </div>;

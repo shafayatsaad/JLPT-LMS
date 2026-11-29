@@ -41,7 +41,7 @@ export default function LocalTestAccountsPage() {
             <Link href="/admin/payments?status=pending">Review fake payment</Link>
             <Link href="/admin/support">Reply to sample support ticket</Link>
             <Link href="/admin/questions">Manage sample questions</Link>
-            <Link href="/admin/questions/new">Bulk-import questions and media</Link>
+            <Link href="/admin/questions/new">Upload a question set</Link>
             <Link href="/admin/sources">Upload past-paper PDFs and audio</Link>
             <Link href="/admin/exam-forms">Review sample exam form</Link>
             <Link href="/admin/users">Manage test accounts</Link>

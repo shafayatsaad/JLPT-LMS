@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
@@ -22,8 +23,10 @@ type ImportQuestion = {
   source_type: string;
   source_reference: string | null;
   rights_notes: string | null;
+  part_label: string;
   assets: ImportAsset[];
 };
+type ImportPackage = { questions: ImportQuestion[]; title: string; warnings: string[]; fileName: string };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const maxAssetBytes = 50 * 1024 * 1024;
@@ -60,8 +63,17 @@ function normalizeImport(input: unknown): ImportQuestion[] {
     });
     if (new Set(cleanOptions.map((option) => option.id)).size !== cleanOptions.length || !cleanOptions.some((option) => option.id === answerKey.correct_option_id)) throw new Error(`Item ${index + 1} has duplicate option IDs or an answer key that does not match an option.`);
     if (!("explanation" in answerKey) || !["N1", "N2", "N3", "N4", "N5"].includes(level)) throw new Error(`Item ${index + 1} needs a supported JLPT level and explanation.`);
-    const sourceType = String(record.source_type ?? "original");
-    if (!["original", "licensed", "public_domain", "permission_granted"].includes(sourceType)) throw new Error(`Item ${index + 1} has an unsupported source_type.`);
+    const declaredSourceType = String(record.source_type ?? "original");
+    if (!["original", "licensed", "public_domain", "permission_granted", "unconfirmed_reference"].includes(declaredSourceType)) throw new Error(`Item ${index + 1} has an unsupported source_type.`);
+    const sourceType = declaredSourceType === "unconfirmed_reference" ? "permission_granted" : declaredSourceType;
+    const uploaderConfirmedRights = sourceType !== "original";
+    const sourceReference = typeof record.source_reference === "string" && record.source_reference.trim()
+      ? record.source_reference.trim()
+      : uploaderConfirmedRights ? "Uploader-confirmed uploaded content" : null;
+    const suppliedRightsNotes = typeof record.rights_notes === "string" ? record.rights_notes.trim() : "";
+    const rightsNotes = declaredSourceType === "unconfirmed_reference" || (uploaderConfirmedRights && !suppliedRightsNotes)
+      ? "The uploader confirms they have permission to use this uploaded content."
+      : suppliedRightsNotes || null;
     const contentKey = String(question.content_key ?? "");
     const difficulty = question.difficulty_estimate == null || question.difficulty_estimate === "" ? null : Number(question.difficulty_estimate);
     if (difficulty != null && (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5)) throw new Error(`Item ${index + 1} difficulty must be from 1 to 5.`);
@@ -87,8 +99,9 @@ function normalizeImport(input: unknown): ImportQuestion[] {
       tags,
       answer_key: { correct_option_id: String(answerKey.correct_option_id ?? ""), explanation: objectValue(answerKey.explanation) ?? {}, distractor_rationales: objectValue(answerKey.distractor_rationales) ?? {} },
       source_type: sourceType,
-      source_reference: typeof record.source_reference === "string" ? record.source_reference : null,
-      rights_notes: typeof record.rights_notes === "string" ? record.rights_notes : null,
+      source_reference: sourceReference,
+      rights_notes: rightsNotes,
+      part_label: String(record.part_label ?? question.part_label ?? question.item_type_code ?? "").slice(0, 120),
       assets,
     };
   });
@@ -101,6 +114,10 @@ function mediaType(file: File) {
   return ext ? byExtension[ext] ?? "" : "";
 }
 
+function looksLikeAudio(file: File) {
+  return file.type.startsWith("audio/") || /\.(?:mp3|m4a|mp4|aac|ogg|wav|webm|flac|opus|aiff?)$/i.test(file.name);
+}
+
 function fileForReference(files: File[], reference: string) {
   const normalized = reference.replaceAll("\\", "/").replace(/^\.\//, "");
   const matches = files.filter((file) => {
@@ -109,6 +126,55 @@ function fileForReference(files: File[], reference: string) {
   });
   if (matches.length !== 1) throw new Error(matches.length ? `Asset path “${reference}” matches more than one file.` : `Asset file “${reference}” is not in the selected folder.`);
   return matches[0];
+}
+
+function isReferencedByQuestion(file: File, questions: ImportQuestion[]) {
+  const fullPath = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replaceAll("\\", "/");
+  return questions.some((question) => question.assets.some((asset) => {
+    const reference = asset.file.replaceAll("\\", "/").replace(/^\.\//, "");
+    return fullPath === reference || fullPath.endsWith(`/${reference}`) || (!reference.includes("/") && file.name === reference);
+  }));
+}
+
+function standaloneListeningFiles(files: File[], questions: ImportQuestion[]) {
+  return files.filter((file) => {
+    const type = mediaType(file);
+    return type.startsWith("audio/") && allowedTypes.has(type) && !isReferencedByQuestion(file, questions);
+  });
+}
+
+function messageFromError(cause: unknown, fallback: string) {
+  if (cause instanceof Error) return cause.message;
+  const details = objectValue(cause);
+  const message = typeof details?.message === "string" ? details.message : "";
+  const hint = typeof details?.hint === "string" ? details.hint : "";
+  return [message, hint].filter(Boolean).join(" ") || fallback;
+}
+
+function audioDuration(file: File) {
+  return new Promise<number>((resolve, reject) => {
+    const audio = new Audio();
+    const url = URL.createObjectURL(file);
+    const timeout = window.setTimeout(() => finish(new Error("The browser could not read this recording’s duration. Try MP3, M4A/MP4, AAC, OGG, WAV or WebM.")), 15000);
+    let settled = false;
+    function finish(error?: Error, duration = 0) {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      URL.revokeObjectURL(url);
+      audio.removeAttribute("src");
+      audio.load();
+      if (error) reject(error);
+      else resolve(duration);
+    }
+    audio.preload = "metadata";
+    audio.addEventListener("loadedmetadata", () => {
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) finish(new Error("The selected file does not contain a readable audio recording."));
+      else finish(undefined, audio.duration);
+    }, { once: true });
+    audio.addEventListener("error", () => finish(new Error("The browser could not read this recording. Try MP3, M4A/MP4, AAC, OGG, WAV or WebM.")), { once: true });
+    audio.src = url;
+  });
 }
 
 function parseCsvRows(source: string) {
@@ -230,8 +296,8 @@ async function unpackQuestionArchive(file: File) {
     if (extension === "pdf") throw new Error("PDFs belong in the private Source Library; they are not converted into questions by this importer.");
     if (!structured && (!type || !allowedTypes.has(type))) throw new Error(`ZIP entry “${normalized}” is not a supported question file or media asset.`);
     const advertisedBytes = Number((entry as typeof entry & { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0);
-    const entryLimit = structured ? maxStructuredFileBytes : maxAssetBytes;
-    if (advertisedBytes > entryLimit) throw new Error(`ZIP entry “${normalized}” is larger than its ${structured ? "10 MB" : "50 MB"} limit.`);
+    const entryLimit = structured ? maxStructuredFileBytes : type.startsWith("audio/") ? 100 * 1024 * 1024 : maxAssetBytes;
+    if (advertisedBytes > entryLimit) throw new Error(`ZIP entry “${normalized}” is larger than its ${structured ? "10 MB" : type.startsWith("audio/") ? "100 MB" : "50 MB"} limit.`);
     expandedBytes += advertisedBytes;
     if (expandedBytes > maxArchiveExpandedBytes) throw new Error("The extracted ZIP package exceeds the 250 MB safety limit.");
     const bytes = await entry.async("uint8array");
@@ -255,6 +321,115 @@ async function readStructuredFile(file: File): Promise<unknown> {
   throw new Error("Choose a JSON, CSV, or Excel (.xlsx) question file, or a ZIP question package.");
 }
 
+function normalizedFileName(file: File) {
+  return ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replaceAll("\\", "/").split("/").at(-1)?.toLowerCase() ?? file.name.toLowerCase();
+}
+
+function itemsFromJson(value: unknown) {
+  const root = objectValue(value);
+  return Array.isArray(value) ? value : root && Array.isArray(root.items) ? root.items : root && Array.isArray(root.questions) ? root.questions : [];
+}
+
+function displayText(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function parseSourceQuestionPackage(files: File[], structuredFiles: File[]): Promise<ImportPackage | null> {
+  const sectionNames = ["Vocabulary", "Grammar", "Reading", "Listening"] as const;
+  const sectionFiles = sectionNames.map((name) => ({ name, file: structuredFiles.find((file) => new RegExp(`_${name}\\.json$`, "i").test(normalizedFileName(file))) })).filter((row): row is { name: typeof sectionNames[number]; file: File } => Boolean(row.file));
+  if (sectionFiles.length < 2) return null;
+  const answerFile = structuredFiles.find((file) => /_answer_key\.json$/i.test(normalizedFileName(file)));
+  const explanationFile = structuredFiles.find((file) => /_explanations[^/]*\.json$/i.test(normalizedFileName(file)));
+  const answerRows = answerFile ? itemsFromJson(await readStructuredFile(answerFile)) : [];
+  const explanationRows = explanationFile ? itemsFromJson(await readStructuredFile(explanationFile)) : [];
+  const answerById = new Map(answerRows.map((entry) => {
+    const row = objectValue(entry) ?? {};
+    return [String(row["Question ID"] ?? row.question_id ?? ""), row] as const;
+  }));
+  const explanationById = new Map(explanationRows.map((entry) => {
+    const row = objectValue(entry) ?? {};
+    return [String(row["Question ID"] ?? row.question_id ?? ""), row] as const;
+  }));
+  let inferredTitle = "";
+  const converted: unknown[] = [];
+  const warnings: string[] = [];
+  const referencedListeningFiles: string[] = [];
+
+  for (const sectionFile of sectionFiles) {
+    const root = objectValue(await readStructuredFile(sectionFile.file));
+    if (!root) throw new Error(`${sectionFile.file.name} must contain a JSON object with an items array.`);
+    inferredTitle ||= String(root.mock_id ?? "").replaceAll("_", " ");
+    const entries = itemsFromJson(root);
+    const sectionTag = sectionFile.name.toLowerCase();
+    const sectionCode = sectionTag === "vocabulary" ? "vocabulary" : sectionTag === "listening" ? "listening" : "grammar-reading";
+    const scoreCategory = sectionTag === "listening" ? "listening" : "language-knowledge-reading";
+    for (const [rowIndex, raw] of entries.entries()) {
+      const source = objectValue(raw);
+      if (!source) throw new Error(`${sectionFile.file.name} item ${rowIndex + 1} must be an object.`);
+      const id = String(source.question_id ?? source.question_number ?? "");
+      if (!id) throw new Error(`${sectionFile.file.name} item ${rowIndex + 1} has no question_id.`);
+      const key = answerById.get(id);
+      const explanation = explanationById.get(id);
+      const correctChoice = String(key?.["Correct choice"] ?? source.correct_choice ?? "").trim();
+      const optionsRecord = objectValue(source.options);
+      if (!optionsRecord) throw new Error(`${id} has no answer options.`);
+      const options = Object.entries(optionsRecord).map(([optionId, text]) => ({ id: optionId, content: [{ type: "text", text: String(text) }] }));
+      const rawPrompt = [displayText(source.scenario), displayText(source.passage_text), displayText(source.prompt)].filter(Boolean).join("\n\n");
+      if (sectionTag === "listening" && typeof source.audio_filename === "string") referencedListeningFiles.push(source.audio_filename);
+      converted.push({
+        question: {
+          content_key: "",
+          revision: 1,
+          level: String(source.difficulty_target ?? "N5").toUpperCase(),
+          test_section_code: sectionCode,
+          score_category_code: scoreCategory,
+          item_type_code: normalizeItemTypeCode(String(source.question_type ?? sectionTag)),
+          prompt: [{ type: "text", text: rawPrompt }],
+          options,
+        },
+        tags: [sectionTag],
+        answer_key: {
+          correct_option_id: correctChoice,
+          explanation: {
+            en: String(explanation?.Explanation_EN ?? "").trim(),
+            bn: String(explanation?.Explanation_BN ?? "").trim(),
+          },
+          distractor_rationales: { summary: String(explanation?.Why_distractors_wrong ?? "").trim() },
+        },
+        source_type: "original",
+        source_reference: sectionFile.file.name,
+        rights_notes: "Generated original draft. The package QA report says Japanese wording and references still need human verification before approval.",
+        part_label: `${sectionFile.name} · ${String(source.question_type ?? "Questions").replaceAll("_", " ")}`,
+      });
+    }
+  }
+
+  if (!converted.length) throw new Error("The selected section files contain no questions.");
+  warnings.push("Generated section package: verify Japanese wording, answers, source references and question layout before approving this set.");
+  if (referencedListeningFiles.length) {
+    const present = new Set(files.map(normalizedFileName));
+    const missing = referencedListeningFiles.filter((name) => !present.has(name.toLowerCase()));
+    const hasSupportedAudio = files.some((file) => allowedTypes.has(mediaType(file)) && mediaType(file).startsWith("audio/"));
+    if (!hasSupportedAudio) {
+      warnings.push("The section data lists per-question audio placeholders, but no complete recording was found. Upload the full recording from this set's Full listening recordings section.");
+    } else {
+      warnings.push(`The section data lists per-question audio placeholders${missing.length ? " that are not included" : ""}. Supported audio files will be kept whole with this set for review; they will not be split or attached to individual questions.`);
+    }
+  }
+  if (!answerFile) warnings.push("No answer-key sidecar was found; the importer will use answer choices embedded in the section files.");
+  if (!explanationFile) warnings.push("No explanation sidecar was found; explanations must be added before reviewer approval.");
+  const normalized = normalizeImport(converted);
+  const rootManifest = structuredFiles.map((file) => file.name.toLowerCase()).includes("manifest.json")
+    ? objectValue(await readStructuredFile(structuredFiles.find((file) => file.name.toLowerCase() === "manifest.json") as File))
+    : null;
+  return {
+    questions: normalized,
+    title: String(rootManifest?.title ?? rootManifest?.set_title ?? inferredTitle ?? "Imported question set").trim(),
+    warnings,
+    fileName: "Section JSON package",
+  };
+}
+
 export function QuestionBatchImport() {
   const router = useRouter();
   const folderInput = useRef<HTMLInputElement>(null);
@@ -265,59 +440,68 @@ export function QuestionBatchImport() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [details, setDetails] = useState("");
+  const [setTitle, setSetTitle] = useState("");
+  const [packageWarnings, setPackageWarnings] = useState<string[]>([]);
+  const [createdSetId, setCreatedSetId] = useState("");
 
   useEffect(() => { folderInput.current?.setAttribute("webkitdirectory", ""); }, []);
 
   async function loadFiles(event: ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.target.files ?? []);
-    setQuestions([]); setFiles([]); setFileName(""); setError(""); setMessage(""); setDetails("");
+    setQuestions([]); setFiles([]); setFileName(""); setError(""); setMessage(""); setDetails(""); setPackageWarnings([]); setCreatedSetId("");
     if (!chosen.length) return;
     try {
       const selected = chosen.length === 1 && chosen[0].name.toLowerCase().endsWith(".zip")
         ? await unpackQuestionArchive(chosen[0])
         : chosen;
+      const unsupportedAudio = selected.find((file) => looksLikeAudio(file) && !allowedTypes.has(mediaType(file)));
+      if (unsupportedAudio) throw new Error(`Audio file “${unsupportedAudio.name}” is not supported. Use MP3, M4A/MP4, AAC, OGG, WAV or WebM.`);
       const structuredFiles = selected.filter((file) => /\.(json|csv|xlsx)$/i.test(file.name));
       const manifests = structuredFiles.filter((file) => /^manifest\.(json|csv|xlsx)$/i.test(file.name));
       const manifest = manifests.length === 1 ? manifests[0] : structuredFiles.length === 1 ? structuredFiles[0] : null;
-      if (!manifest) throw new Error("Choose one manifest.json/.csv/.xlsx with its referenced media, or upload one structured question file.");
-      const normalized = normalizeImport(await readStructuredFile(manifest));
-      setQuestions(normalized); setFiles(selected); setFileName(manifest.name);
+      const sourcePackage = await parseSourceQuestionPackage(selected, structuredFiles);
+      if (!sourcePackage && !manifest) throw new Error("Choose a manifest.json, or include at least two matching section files such as Vocabulary.json and Listening.json.");
+      const normalized = sourcePackage?.questions ?? normalizeImport(await readStructuredFile(manifest as File));
+      const parsedRoot = manifest ? objectValue(await readStructuredFile(manifest)) : null;
+      setQuestions(normalized); setFiles(selected); setFileName(sourcePackage?.fileName ?? manifest?.name ?? "Question package");
+      setSetTitle(sourcePackage?.title || String(parsedRoot?.title ?? parsedRoot?.set_title ?? "").trim() || normalizedTitle(manifest?.name ?? "Question set"));
+      setPackageWarnings(sourcePackage?.warnings ?? []);
       const assetCount = normalized.reduce((count, question) => count + question.assets.length, 0);
-      setDetails(`${assetCount} referenced media file${assetCount === 1 ? "" : "s"} · ${selected.length} selected file${selected.length === 1 ? "" : "s"}`);
+      const listeningCount = standaloneListeningFiles(selected, normalized).length;
+      const sections = new Map<string, number>();
+      normalized.forEach((question) => sections.set(question.test_section_code, (sections.get(question.test_section_code) ?? 0) + 1));
+      setDetails(`${[...sections].map(([name, count]) => `${name}: ${count}`).join(" · ")} · ${assetCount} question media · ${listeningCount} complete listening recording${listeningCount === 1 ? "" : "s"} · ${selected.length} selected files`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not read this import folder.");
       event.target.value = "";
     }
   }
 
-  async function importDrafts() {
+  async function importSet() {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) return setError("Supabase is not configured in this browser session.");
     setBusy(true); setError(""); setMessage("");
     const { data: userResult, error: userError } = await supabase.auth.getUser();
     if (userError || !userResult.user) { setBusy(false); return setError("Sign in again before importing questions."); }
 
-    let questionIds: string[] = [];
     const uploadedPaths: string[] = [];
-    let assetsRegistered = false;
+    let setSaved = false;
     try {
+      if (setTitle.trim().length < 2 || setTitle.trim().length > 160) throw new Error("Enter a set name between 2 and 160 characters.");
       for (const question of questions) for (const asset of question.assets) {
         const file = fileForReference(files, asset.file);
         const type = mediaType(file);
         if (!type || !allowedTypes.has(type)) throw new Error(`“${file.name}” is not supported question audio or image media.`);
         if (file.size < 1 || file.size > maxAssetBytes) throw new Error(`“${file.name}” must be no larger than 50 MB.`);
       }
+      const listeningFiles = standaloneListeningFiles(files, questions);
+      for (const file of listeningFiles) {
+        if (file.size < 1 || file.size > 100 * 1024 * 1024) throw new Error(`Complete listening audio “${file.name}” must be no larger than 100 MB.`);
+      }
+      const listeningDurations = await Promise.all(listeningFiles.map(audioDuration));
 
-      const questionPayload = questions.map((question) => {
-        const payload: Record<string, unknown> = { ...question };
-        delete payload.assets;
-        return payload;
-      });
-      const { data, error: draftError } = await supabase.rpc("create_question_drafts_batch", { p_questions: questionPayload });
-      if (draftError || !Array.isArray(data)) throw draftError ?? new Error("Draft creation returned an invalid result.");
-      questionIds = data.map(String);
       const batchId = createClientUuid();
-      const attachments: { question_id: string; storage_path: string; media_type: string; purpose: string; duration_seconds: null; file_name: string; file_size_bytes: number }[] = [];
+      const attachments: { question_index: number; storage_path: string; media_type: string; purpose: string; duration_seconds: number | null; file_name: string; file_size_bytes: number }[] = [];
 
       for (const [questionIndex, question] of questions.entries()) for (const asset of question.assets) {
         const file = fileForReference(files, asset.file);
@@ -327,56 +511,90 @@ export function QuestionBatchImport() {
         const { error: uploadError } = await supabase.storage.from("jlpt-question-assets").upload(storagePath, file, { contentType: type, cacheControl: "3600", upsert: false });
         if (uploadError) throw new Error(`Upload failed for “${file.name}”: ${uploadError.message}`);
         uploadedPaths.push(storagePath);
-        attachments.push({ question_id: questionIds[questionIndex], storage_path: storagePath, media_type: type, purpose: asset.purpose, duration_seconds: null, file_name: file.name, file_size_bytes: file.size });
+        attachments.push({ question_index: questionIndex + 1, storage_path: storagePath, media_type: type, purpose: asset.purpose, duration_seconds: null, file_name: file.name, file_size_bytes: file.size });
       }
 
-      let registeredAssetIds: string[] = [];
-      if (attachments.length) {
-        const { data: assetData, error: attachError } = await supabase.rpc("register_question_assets_batch", { p_assets: attachments });
-        if (attachError || !Array.isArray(assetData)) throw new Error(attachError?.message ?? "Media uploaded, but the assets could not be attached to the question drafts.");
-        assetsRegistered = true;
-        registeredAssetIds = [...new Set(assetData.map(String))];
-        if (assetData.length !== attachments.length) throw new Error("The database returned an incomplete asset attachment list.");
-        for (const [index, assetIdValue] of assetData.entries()) {
-          const assetId = String(assetIdValue);
-          const attachment = attachments[index];
-          const { error: metadataError } = await supabase.rpc("update_question_asset_file_details", {
-            p_asset_id: assetId,
-            p_file_name: attachment.file_name,
-            p_file_size_bytes: attachment.file_size_bytes,
-          });
-          if (metadataError) throw new Error(`The asset was attached but its file details could not be saved: ${metadataError.message}`);
-          const { error: reviewError } = await supabase.rpc("submit_content_asset_for_review", { p_asset_id: assetId });
-          if (reviewError) throw new Error(`Question media is attached, but asset review submission failed: ${reviewError.message}`);
-        }
-      }
-
-      for (const questionId of questionIds) {
-        const { error: reviewError } = await supabase.rpc("submit_question_for_review", { p_question_id: questionId });
-        if (reviewError) throw new Error(`Some drafts were created but could not be submitted for review: ${reviewError.message}`);
-      }
-
-      setMessage(`${questionIds.length} question${questionIds.length === 1 ? "" : "s"} and ${registeredAssetIds.length} media asset${registeredAssetIds.length === 1 ? "" : "s"} uploaded and submitted to the separate review queues.`);
+      const questionPayload = questions.map((question) => {
+        const { assets, ...payload } = question;
+        void assets;
+        return payload;
+      });
+      const level = questions[0]?.level;
+      if (!level || questions.some((question) => question.level !== level)) throw new Error("One question set must contain questions from a single JLPT level.");
+      const authoringNotes = packageWarnings.length ? packageWarnings.join(" ") : "Imported as editable drafts. Check the question text, answers, provenance and required media before review.";
+      const { data, error: importError } = await supabase.rpc("create_question_set_with_questions", {
+        p_title: setTitle.trim(),
+        p_level: level,
+        p_source_packet_id: null,
+        p_authoring_notes: authoringNotes,
+        p_questions: questionPayload,
+        p_assets: attachments,
+        p_is_qa_fixture: false,
+      });
+      if (importError || !data || typeof data !== "object") throw importError ?? new Error("The question set could not be saved.");
+      setSaved = true;
+      const result = data as { set_id?: string; question_count?: number; asset_count?: number };
+      if (!result.set_id) throw new Error("The database did not return the new question set ID.");
+      setCreatedSetId(result.set_id);
       setQuestions([]); setFiles([]); setFileName(""); setDetails("");
       if (folderInput.current) folderInput.current.value = "";
-      router.refresh();
+      const audioFailures: string[] = [];
+      for (const [index, file] of listeningFiles.entries()) {
+        const type = mediaType(file);
+        const safeName = file.name.normalize("NFKD").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(-120) || "listening-audio";
+        const storagePath = `${userResult.user.id}/exam-audio/${result.set_id}/${createClientUuid()}-${safeName}`;
+        const { error: uploadError } = await supabase.storage.from("jlpt-question-assets").upload(storagePath, file, { contentType: type, cacheControl: "3600", upsert: false });
+        if (uploadError) {
+          audioFailures.push(`${file.name}: ${uploadError.message}`);
+          continue;
+        }
+        const { data: assetId, error: registerError } = await supabase.rpc("register_exam_section_audio_asset", {
+          p_storage_path: storagePath,
+          p_media_type: type,
+          p_file_name: file.name,
+          p_file_size_bytes: file.size,
+          p_duration_seconds: listeningDurations[index],
+        });
+        if (registerError || typeof assetId !== "string") {
+          await supabase.storage.from("jlpt-question-assets").remove([storagePath]);
+          audioFailures.push(`${file.name}: ${messageFromError(registerError, "Could not register the recording.")}`);
+          continue;
+        }
+        const { error: submitError } = await supabase.rpc("submit_content_asset_for_review", { p_asset_id: assetId });
+        if (submitError) audioFailures.push(`${file.name}: uploaded, but could not submit for review — ${submitError.message}`);
+      }
+      const audioSummary = listeningFiles.length
+        ? `${listeningFiles.length - audioFailures.length} of ${listeningFiles.length} complete listening recordings uploaded and submitted for review.`
+        : "No separate listening recording was included.";
+      setMessage(`${result.question_count ?? questions.length} questions and ${result.asset_count ?? attachments.length} question media files saved in “${setTitle.trim()}”. ${audioSummary}`);
+      if (audioFailures.length) {
+        setError(`The question set was saved, but some listening audio needs attention. In the set's Full listening recordings section, upload a missing file or submit a saved draft: ${audioFailures.join(" · ")}`);
+      } else {
+        router.refresh();
+        router.push(`/admin/question-sets/${result.set_id}`);
+      }
     } catch (cause) {
-      if (!assetsRegistered && uploadedPaths.length) await supabase.storage.from("jlpt-question-assets").remove(uploadedPaths);
-      const draftNote = questionIds.length ? ` ${questionIds.length} question draft${questionIds.length === 1 ? "" : "s"} already exist; check the question and asset review queues.` : "";
-      setError(`${cause instanceof Error ? cause.message : "Could not complete this import."}${draftNote}`);
-      if (questionIds.length) router.refresh();
+      if (!setSaved && uploadedPaths.length) await supabase.storage.from("jlpt-question-assets").remove(uploadedPaths);
+      setError(messageFromError(cause, "Could not complete this question-set upload."));
     } finally {
       setBusy(false);
     }
   }
 
   return <div className="question-batch-import">
-    <p className="workflow-note"><strong>Question import.</strong> Upload JSON, CSV, Excel (.xlsx), a ZIP package, or a folder with a manifest and referenced media. The importer validates the package, creates unpublished drafts, uploads private media, then submits questions and assets to separate review queues. Each batch supports up to 100 questions; each media file can be up to 50 MB.</p>
+    <p className="workflow-note">Upload one JSON manifest, a ZIP, or a folder of section JSON files with their image and audio assets. Uploading confirms you have permission to use the material; questions still go through the normal content review before exam use.</p>
     {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
     {message ? <p className="form-message form-message--success" role="status">{message}</p> : null}
+    {createdSetId ? <p className="question-set-import-success"><Link className="text-link" href={`/admin/question-sets/${createdSetId}`}>Open the uploaded set</Link></p> : null}
+    <label>Set name<input value={setTitle} onChange={(event) => setSetTitle(event.target.value)} minLength={2} maxLength={160} placeholder="N5 Mock Exam 001" /></label>
     <label>Structured question file or ZIP<input type="file" accept="application/json,.json,.csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.zip,application/zip" onChange={(event) => void loadFiles(event)} /></label>
-    <label>Question folder with media<input ref={folderInput} type="file" multiple accept="application/json,.json,.csv,.xlsx,audio/*,image/jpeg,image/png,image/webp" onChange={(event) => void loadFiles(event)} /></label>
-    <p className="field-hint">Use <a href="/templates/jlpt-question-authoring-demo.json" download>the downloadable JSON example</a> as a starting point. CSV and Excel files use a header row; nested <code>prompt_json</code>, <code>options_json</code>, <code>tags_json</code>, <code>explanation_json</code>, <code>distractor_rationales_json</code>, and <code>assets_json</code> cells contain valid JSON. ZIP packages include exactly one structured question file plus referenced images/audio. Every asset entry names a file relative to the package and a purpose such as <code>question_audio</code> or <code>stimulus_image</code>. PDFs remain private source references and are not converted here.</p>
-    {questions.length ? <div className="question-batch-import__preview"><div><strong>{fileName}</strong><span>{questions.length} question drafts · {details}</span></div><ul>{questions.slice(0, 5).map((question, index) => <li key={`${question.content_key}-${index}`}>{question.level} · {question.test_section_code} · {question.item_type_code} · {question.tags.join(", ")} · {question.assets.length} media</li>)}</ul>{questions.length > 5 ? <small>and {questions.length - 5} more</small> : null}<button className="btn btn--primary" type="button" disabled={busy} onClick={() => void importDrafts()}>{busy ? "Importing and submitting…" : `Import ${questions.length} question${questions.length === 1 ? "" : "s"} with media`}</button></div> : null}
+    <label>Or choose a question folder with media<input ref={folderInput} type="file" multiple accept="application/json,.json,.csv,.xlsx,audio/*,image/jpeg,image/png,image/webp" onChange={(event) => void loadFiles(event)} /></label>
+    <p className="field-hint">JSON, ZIP and folder packages can include <code>manifest.json</code>, referenced question media and complete listening recordings. Multi-file packages with Vocabulary, Grammar, Reading, Listening, Answer_Key and Explanations JSON files are combined automatically. PDFs stay private in the source library and are not converted into question text. Maximum 100 questions, 50 MB per question media file and 100 MB per listening recording.</p>
+    {packageWarnings.map((warning) => <p className="inline-notice" role="status" key={warning}>{warning}</p>)}
+    {questions.length ? <div className="question-batch-import__preview"><div><strong>{setTitle || fileName}</strong><span>{questions.length} questions · {details}</span></div><ul>{[...new Map(questions.map((question) => [question.test_section_code, question])).values()].map((question) => <li key={question.test_section_code}>{question.level} · {question.test_section_code} · {questions.filter((item) => item.test_section_code === question.test_section_code).length} questions</li>)}</ul><button className="btn btn--primary" type="button" disabled={busy} onClick={() => void importSet()}>{busy ? "Uploading set…" : `Upload ${questions.length} question${questions.length === 1 ? "" : "s"} as one set`}</button></div> : null}
   </div>;
+}
+
+function normalizedTitle(fileName: string) {
+  return fileName.replace(/\.[^.]+$/, "").replaceAll(/[_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 160) || "Imported question set";
 }

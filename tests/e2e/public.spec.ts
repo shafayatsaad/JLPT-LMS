@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createHmac, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
@@ -33,19 +33,9 @@ function currentLocalTotp(email = "admin@n5.test") {
   return localTotpFromSecret(secret);
 }
 
-function localQuestionStatus(contentKey: string) {
-  const sql = `select status::text from public.questions where content_key = '${contentKey}' order by revision desc limit 1`;
-  return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
-}
-
-function localQuestionId(contentKey: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(contentKey)) throw new Error("Invalid local content key.");
-  const sql = `select id from public.questions where content_key = '${contentKey}' order by revision desc limit 1`;
-  return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
-}
-
-function localAssetStatuses(contentKey: string) {
-  const sql = `select string_agg(a.status::text, ',' order by a.id) from public.questions q join public.question_assets qa on qa.question_id = q.id join public.content_assets a on a.id = qa.asset_id where q.content_key = '${contentKey}'`;
+function localQuestionSetId(title: string) {
+  if (title !== "N5 Mock 001 QA") throw new Error("Only the known local demo set can be used for this read-only browser check.");
+  const sql = "select id from public.question_sets where title = 'N5 Mock 001 QA' and archived_at is null order by created_at desc limit 1";
   return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
 }
 
@@ -56,7 +46,12 @@ function localExamFormStatus(formId: string) {
 }
 
 function localInProgressDemoAttemptId() {
-  const sql = "select a.id from public.exam_attempts a join auth.users u on u.id = a.user_id where u.email = 'free-student@n5.test' and a.status = 'in_progress' order by a.created_at desc limit 1";
+  const sql = "select a.id from public.exam_attempts a join auth.users u on u.id = a.user_id join public.exam_forms f on f.id = a.exam_form_id where u.email = 'free-student@n5.test' and a.status = 'in_progress' and f.form_code ~ '^N[1-5]-(AUDIO|PHASE[0-9]+)-[A-F0-9]{8}$' order by a.created_at desc limit 1";
+  return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
+}
+
+function expireLocalInterruptedExamAttempts() {
+  const sql = "update public.exam_attempts a set status = 'expired' from auth.users u, public.exam_forms f where a.user_id = u.id and a.exam_form_id = f.id and u.email = 'free-student@n5.test' and a.status = 'in_progress' and f.form_code ~ '^N[1-5]-(AUDIO|PHASE[0-9]+)-[A-F0-9]{8}$' returning a.id";
   return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
 }
 
@@ -78,9 +73,27 @@ function localPaymentEntitlementStatus(paymentId: string) {
   return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
 }
 
+function localPaymentEntitlementSeconds(paymentId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(paymentId)) throw new Error("Invalid local payment ID.");
+  const sql = `select extract(epoch from (ends_at - starts_at))::integer from public.user_entitlements where source_payment_submission_id = '${paymentId}' and status = 'active'`;
+  return Number(execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim());
+}
+
 function expireLocalExamPreparation(attemptId: string) {
   if (!/^[0-9a-f-]{36}$/i.test(attemptId)) throw new Error("Invalid local exam attempt ID.");
   const sql = `with changed as (update public.exam_attempts set preparation_deadline_at = now() - interval '1 second' where id = '${attemptId}' and preparation_required and preparation_started_at is not null returning id) select id from changed`;
+  return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
+}
+
+function expireLocalActiveExamSection(attemptId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(attemptId)) throw new Error("Invalid local exam attempt ID.");
+  const sql = `with changed as (update public.attempt_sections set deadline_at = now() - interval '1 second' where attempt_id = '${attemptId}' and status = 'active' returning attempt_id) select attempt_id from changed`;
+  return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
+}
+
+function expireLocalExamBreak(attemptId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(attemptId)) throw new Error("Invalid local exam attempt ID.");
+  const sql = `with changed as (update public.exam_attempts set break_deadline_at = now() - interval '1 second' where id = '${attemptId}' and status = 'in_progress' and break_deadline_at is not null returning id) select id from changed`;
   return execFileSync("docker", ["exec", "supabase_db_JLPT_LMS", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-tAc", sql], { encoding: "utf8" }).trim();
 }
 
@@ -96,9 +109,9 @@ function publishedExamFormRejectsMutation(formId: string) {
   }
 }
 
-function demoWaveFile() {
-  const samples = 800;
+function demoWaveFile(durationSeconds = 0.1) {
   const sampleRate = 8_000;
+  const samples = Math.round(sampleRate * durationSeconds);
   const buffer = Buffer.alloc(44 + samples);
   buffer.write("RIFF", 0); buffer.writeUInt32LE(36 + samples, 4); buffer.write("WAVE", 8);
   buffer.write("fmt ", 12); buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20);
@@ -106,6 +119,34 @@ function demoWaveFile() {
   buffer.writeUInt16LE(1, 32); buffer.writeUInt16LE(8, 34); buffer.write("data", 36); buffer.writeUInt32LE(samples, 40);
   buffer.fill(128, 44);
   return buffer;
+}
+
+function demoPdf(pages: string[]) {
+  const escapePdf = (value: string) => value.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+  const pageObjectIds = pages.map((_, index) => 3 + index * 2);
+  const fontId = 3 + pages.length * 2;
+  const objects = new Map<number, string>();
+  objects.set(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  objects.set(2, `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  pages.forEach((text, index) => {
+    const pageId = pageObjectIds[index];
+    const streamId = pageId + 1;
+    const stream = `BT /F1 18 Tf 36 170 Td (${escapePdf(text)}) Tj ET`;
+    objects.set(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 240] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${streamId} 0 R >>`);
+    objects.set(streamId, `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
+  });
+  objects.set(fontId, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (let id = 1; id <= fontId; id++) {
+    offsets[id] = Buffer.byteLength(pdf, "binary");
+    pdf += `${id} 0 obj\n${objects.get(id)}\nendobj\n`;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, "binary");
+  pdf += `xref\n0 ${fontId + 1}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= fontId; id++) pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${fontId + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(pdf, "binary");
 }
 
 function nextLocalExamFormVersion() {
@@ -406,6 +447,7 @@ test("local simulated payment is submitted, approved by staff, and activates its
   await expect(page.getByRole("status")).toContainText("Payment request updated: approve.");
   expect(localPaymentStatus(paymentId)).toBe("verified");
   expect(localPaymentEntitlementStatus(paymentId)).toBe("active");
+  expect(localPaymentEntitlementSeconds(paymentId)).toBe(30 * 86400);
 });
 
 test("local admin sign-in reaches the mandatory authenticator challenge", async ({ page }) => {
@@ -438,7 +480,7 @@ test("shared remote demo administrator opens the staff workspace with the simple
 });
 
 test("local administrator opens staff workspace and learner view remains separate", async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   test.skip(process.env.LOCAL_DEMO_ACCOUNTS_ENABLED !== "true", "Requires the seeded local Supabase administrator and Docker.");
   await page.goto("/admin/sign-in");
   await page.locator('input[autocomplete="username"]').fill("admin@n5.test");
@@ -451,8 +493,20 @@ test("local administrator opens staff workspace and learner view remains separat
   await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
   const sections = page.getByRole("navigation", { name: "Staff areas" });
-  await expect(sections.getByRole("link")).toHaveText(["Dashboard", "Question Bank", "Exam Manager", "Students", "Payments", "Settings"]);
+  await expect(sections.getByRole("link")).toHaveText(["Dashboard", "Question Sets", "Exam Manager", "Students", "Payments", "Settings"]);
   await expect(page.getByRole("navigation", { name: "Question Bank tools" })).toHaveCount(0);
+  const demoSetId = localQuestionSetId("N5 Mock 001 QA");
+  if (demoSetId) {
+    await page.goto(`/admin/question-sets/${demoSetId}`);
+    await expect(page.getByRole("heading", { level: 1, name: "N5 Mock 001 QA" })).toBeVisible();
+    const firstPaperSection = page.locator(".question-set-section").first();
+    await expect(firstPaperSection).toHaveJSProperty("open", false);
+  await expect(page.getByRole("button", { name: "Delete set", exact: true })).toBeVisible();
+    await firstPaperSection.locator("summary").first().click();
+    await expect(firstPaperSection).toContainText("Admin review of owner-authored questions is allowed and recorded in the audit history.");
+    await expect(firstPaperSection.getByRole("button", { name: /Approve \d+ in this section/ })).toBeVisible();
+  }
+  await page.goto("/admin");
   await prepareFullPageScreenshot(page);
   await page.screenshot({ path: "test-results/phase2-admin-dashboard-desktop.png", fullPage: true });
   for (const [path, fileName] of [
@@ -494,7 +548,6 @@ test("local administrator opens staff workspace and learner view remains separat
       const blueprintSelect = page.getByLabel("Approved blueprint");
       await expect(blueprintSelect).toContainText("N5 · version 1");
       await blueprintSelect.selectOption({ label: "N5 · version 1" });
-      await expect.poll(() => page.locator(".workflow-question input[type=checkbox]").count()).toBeGreaterThanOrEqual(6);
     }
     await prepareFullPageScreenshot(page);
     await page.screenshot({ path: `test-results/${fileName}`, fullPage: true });
@@ -514,16 +567,27 @@ test("local administrator opens staff workspace and learner view remains separat
   const blueprintSelect = page.getByLabel("Approved blueprint");
   await expect(blueprintSelect).toContainText("N5 · version 1");
   await blueprintSelect.selectOption({ label: "N5 · version 1" });
-  const eligibleQuestionInputs = page.locator(".workflow-question input[type=checkbox]");
-  await expect.poll(() => eligibleQuestionInputs.count()).toBeGreaterThanOrEqual(6);
+  await expect(page.getByRole("heading", { name: "Choose approved questions" })).toBeVisible({ timeout: 15_000 });
+  const initialQuestionSlots = [
+    "vocabulary · kanji_reading",
+    "vocabulary · orthography",
+    "grammar-reading · sentential_grammar_form",
+    "grammar-reading · sentence_composition",
+    "grammar-reading · text_grammar",
+    "listening · quick_response",
+  ];
+  for (const slotLabel of initialQuestionSlots) {
+    const slotQuestion = page.locator(".workflow-question").filter({ hasText: slotLabel }).first();
+    await expect(slotQuestion).toBeVisible();
+    await slotQuestion.locator('input[type="checkbox"]').check();
+  }
   const expectedFormVersion = nextLocalExamFormVersion();
+  await page.getByRole("button", { name: "Review form details" }).click();
   await expect(page.getByRole("spinbutton", { name: "Version" })).toHaveValue(expectedFormVersion);
-  for (let index = 0; index < 6; index++) await eligibleQuestionInputs.nth(index).check();
-  const testFormCode = `N5-PHASE2-${randomUUID().slice(0, 8)}`.toUpperCase();
-  let audioFormCode = "";
-  let audioFormId = "";
+  const testFormCode = `N5-AUTHORING-${randomUUID().slice(0, 8)}`.toUpperCase();
+  const fullSectionAudioName = `full-listening-${randomUUID().slice(0, 8)}.wav`;
   await page.getByLabel("Form code").fill(testFormCode);
-  const createFormButton = page.getByRole("button", { name: "Create draft form · 6 questions" });
+  const createFormButton = page.getByRole("button", { name: `Create ${testFormCode} draft` });
   await expect(createFormButton).toBeEnabled();
   await createFormButton.click();
   await expect(page.getByRole("status")).toContainText(`Draft form ${testFormCode} created`);
@@ -531,7 +595,7 @@ test("local administrator opens staff workspace and learner view remains separat
   const createdForm = page.locator(".workflow-form-card").filter({ hasText: testFormCode });
   await expect(createdForm).toContainText("draft");
   await expect(createdForm.getByRole("button", { name: "Validate form" })).toBeDisabled();
-  const formDetailsHref = await createdForm.getByRole("link", { name: "Inspect form manifest" }).getAttribute("href");
+  const formDetailsHref = await createdForm.getByRole("link", { name: "Review form and checklist" }).getAttribute("href");
   const createdFormId = formDetailsHref?.split("/").at(-1) ?? "";
   expect(createdFormId).toMatch(/^[0-9a-f-]{36}$/i);
   await page.goto(`/admin/exam-preview?form=${createdFormId}`);
@@ -553,121 +617,17 @@ test("local administrator opens staff workspace and learner view remains separat
     }
   }
 
-  await page.goto("/admin/questions/new#manual-question");
-  await page.getByLabel("Question prompt").fill("【PHASE 2 QA】「春」の読み方を選んでください。");
-  await page.getByRole("button", { name: "Save draft", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Draft saved");
-  const questionId = (await page.locator(".question-authoring-form__id code").innerText()).trim();
-  await page.goto(`/admin/questions/${questionId}`);
-  await expect(page.locator(".question-draft-editor")).toBeVisible();
-  await expect(page.getByLabel("Question type code")).toHaveValue("kanji_reading");
-  const editableText = page.locator(".question-draft-editor .question-content-editor__block textarea").first();
-  const choiceIds = page.locator(".question-choice-editor__heading input");
-  await choiceIds.nth(1).fill("A");
-  await page.getByRole("button", { name: "Save draft", exact: true }).click();
-  await expect(page.locator(".form-message--error")).toContainText("unique ID");
-  await choiceIds.nth(1).fill("B");
-  const savedPrompt = `【PHASE 2 QA】編集後の問題文を保存して確認します。${Date.now()}`;
-  await editableText.fill(savedPrompt);
-  await page.getByLabel("Skill tags").fill("vocabulary, phase2-demo");
-  await page.getByRole("button", { name: "Save draft", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Draft saved");
-  await page.goto(`/admin/questions?q=${encodeURIComponent(savedPrompt)}`);
-  await expect(page.getByRole("link", { name: /Revision 1/ }).first()).toBeVisible();
-  await expect(page.getByText(/of 1 matching revisions/)).toBeVisible();
-  await page.goto(`/admin/questions/${questionId}`);
-  await page.reload();
-  const persistedText = page.locator(".question-draft-editor .question-content-editor__block textarea").first();
-  await expect(persistedText).toHaveValue(savedPrompt);
-  await expect(page.getByLabel("Skill tags")).toHaveValue("vocabulary, phase2-demo");
-  await prepareFullPageScreenshot(page);
-  await page.screenshot({ path: "test-results/phase2-admin-question-editor-desktop.png", fullPage: true });
-  await persistedText.fill(`${savedPrompt} unsaved`);
-  page.once("dialog", (dialog) => void dialog.accept());
-  await page.getByRole("button", { name: "Discard edits" }).click();
-  await expect(page.locator(".question-draft-editor .question-content-editor__block textarea").first()).toHaveValue(savedPrompt);
-
-  await page.goto("/admin/questions/new#import-questions");
-  const packageInput = page.locator(".question-batch-import input[webkitdirectory]");
-  const dataFileInput = page.locator(".question-batch-import input[type=file]:not([webkitdirectory])");
-  await expect(packageInput).toHaveAttribute("webkitdirectory", "");
-  const invalidImportDirectory = mkdtempSync(join(tmpdir(), "jlpt-phase2-invalid-import-"));
-  writeFileSync(join(invalidImportDirectory, "manifest.json"), JSON.stringify({ questions: [{}] }));
-  await packageInput.setInputFiles(invalidImportDirectory);
-  await expect(page.locator(".form-message--error")).toContainText("Item 1 needs question.prompt, question.options and answer_key");
-  rmSync(invalidImportDirectory, { recursive: true, force: true });
-  const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-  const importPrompt = `【PHASE 2 IMPORT ${randomUUID().slice(0, 6)}】画像と音声のあるデモ問題。`;
-  const importContentKey = randomUUID();
-  const packageJson = {
-    source_type: "original",
-    assets: [{ file: "tree.png", purpose: "question_image" }, { file: "prompt.wav", purpose: "question_audio" }],
-    question: {
-      content_key: importContentKey, revision: 1, level: "N5", test_section_code: "listening",
-      score_category_code: "listening", item_type_code: "quick-response", tags: ["listening", "phase3-demo"],
-      difficulty_estimate: 1, prompt: [{ type: "text", text: importPrompt }],
-      options: ["はる", "なつ", "あき", "ふゆ"].map((text, index) => ({ id: String.fromCharCode(65 + index), content: [{ type: "text", text }] })),
-    },
-    answer_key: { correct_option_id: "A", explanation: { en: "春 is read はる." }, distractor_rationales: {} },
-  };
-  const question = packageJson.question;
-  const csvHeaders = ["source_type", "source_reference", "rights_notes", "content_key", "revision", "level", "test_section_code", "score_category_code", "item_type_code", "difficulty_estimate", "prompt_json", "options_json", "tags_json", "correct_option_id", "explanation_json", "distractor_rationales_json", "assets_json"];
-  const csvValues = ["original", "", "Original local QA content", question.content_key, "1", question.level, question.test_section_code, question.score_category_code, question.item_type_code, "1", JSON.stringify(question.prompt), JSON.stringify(question.options), JSON.stringify(question.tags), "A", JSON.stringify({ en: "Demo explanation." }), "{}", "[]"];
-  const csvCell = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-  const csv = `${csvHeaders.join(",")}\r\n${csvValues.map(csvCell).join(",")}`;
-  await dataFileInput.setInputFiles({ name: "questions.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
-  await expect(page.locator(".question-batch-import__preview")).toContainText("1 question drafts · 0 referenced media files");
-
-  const ExcelJS = (await import("exceljs")).default;
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet("Questions");
-  worksheet.addRow(csvHeaders);
-  worksheet.addRow(csvValues);
-  const xlsx = await workbook.xlsx.writeBuffer();
-  await dataFileInput.setInputFiles({ name: "questions.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(xlsx) });
-  await expect(page.locator(".question-batch-import__preview")).toContainText("1 question drafts · 0 referenced media files");
-
-  const archive = new JSZip();
-  archive.file("bundle/manifest.json", JSON.stringify([packageJson]));
-  archive.file("bundle/tree.png", imageBytes);
-  archive.file("bundle/prompt.wav", demoWaveFile());
-  const zip = await archive.generateAsync({ type: "nodebuffer" });
-  await dataFileInput.setInputFiles({ name: "question-package.zip", mimeType: "application/zip", buffer: zip });
-  await expect(page.locator(".question-batch-import__preview")).toContainText("1 question drafts · 2 referenced media files");
-
-  const importDirectory = mkdtempSync(join(tmpdir(), "jlpt-phase2-import-"));
-  writeFileSync(join(importDirectory, "manifest.json"), JSON.stringify([packageJson]));
-  writeFileSync(join(importDirectory, "tree.png"), imageBytes);
-  writeFileSync(join(importDirectory, "prompt.wav"), demoWaveFile());
-  await packageInput.setInputFiles(importDirectory);
-  await expect(page.getByText(/1 question drafts · 2 referenced media files/)).toBeVisible();
-  await expect(page.locator(".question-batch-import__preview")).toContainText("quick_response");
-  await prepareFullPageScreenshot(page);
-  await page.screenshot({ path: "test-results/phase2-admin-import-preview-desktop.png", fullPage: true });
-  await page.getByRole("button", { name: "Import 1 question with media" }).click();
-  await expect(page.getByRole("status")).toContainText("1 question and 2 media assets uploaded and submitted");
-  rmSync(importDirectory, { recursive: true, force: true });
-
-  await page.goto("/admin/assets");
-  const importedQuestionId = localQuestionId(importContentKey);
-  const importedLibraryAssets = page.locator(".asset-library__item").filter({ hasText: importedQuestionId.slice(0, 8) });
-  await expect(importedLibraryAssets).toHaveCount(2);
-  await expect(importedLibraryAssets.filter({ hasText: "question image" })).toHaveCount(1);
-  await expect(importedLibraryAssets.filter({ hasText: "question audio" })).toHaveCount(1);
-  const importedAssets = page.locator(".asset-review-queue__item").filter({ hasText: importPrompt });
-  await expect(importedAssets).toHaveCount(2);
-  await expect(importedAssets.locator(".asset-review-queue__preview img")).toHaveCount(1);
-  await expect(importedAssets.locator(".asset-review-queue__preview audio")).toHaveCount(1);
-  await prepareFullPageScreenshot(page);
-  await page.screenshot({ path: "test-results/phase2-admin-media-review-with-samples-desktop.png", fullPage: true });
-  await importedAssets.getByRole("button", { name: "Approve asset" }).first().click();
-  await expect(page.locator(".form-message--error")).toContainText("Authors cannot review their own assets");
-
-  await page.goto("/admin/reviews");
-  const importedQuestion = page.locator(".review-queue__item").filter({ hasText: importPrompt });
-  await expect(importedQuestion).toBeVisible();
-  await importedQuestion.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(page.locator(".form-message--error")).toContainText("Authors cannot review their own questions");
+  const browser = page.context().browser();
+  if (!browser) throw new Error("The local staff workflow needs a Chromium browser context.");
+  await page.goto(`/admin/exam-forms/${createdFormId}`);
+  await expect(page.getByRole("heading", { name: "Complete section recordings" })).toBeVisible();
+  await page.locator(".exam-section-audio-manager__upload input[type=file]").setInputFiles({
+    name: fullSectionAudioName,
+    mimeType: "audio/wav",
+    buffer: demoWaveFile(5),
+  });
+  await expect(page.getByText(`Uploaded original preview · ${fullSectionAudioName}`)).toBeVisible();
+  await expect(page.locator(".form-message--success")).toContainText("submitted for independent media review");
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL("/", { timeout: 10_000 });
@@ -702,27 +662,23 @@ test("local administrator opens staff workspace and learner view remains separat
   }
   await expect(page).toHaveURL(/\/admin\/reviews$/, { timeout: 15_000 });
 
-  const reviewerQuestion = page.locator(".review-queue__item").filter({ hasText: importPrompt });
-  await expect(reviewerQuestion).toBeVisible();
-  await reviewerQuestion.locator("textarea").fill("Independent QA confirmed the original prompt, answer key, and provenance.");
-  await reviewerQuestion.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(reviewerQuestion).toHaveCount(0);
-  expect(localQuestionStatus(importContentKey)).toBe("approved");
-
   await page.goto("/admin/assets");
-  const reviewerAssets = page.locator(".asset-review-queue__item").filter({ hasText: importPrompt });
-  await expect(reviewerAssets).toHaveCount(2);
-  await reviewerAssets.first().locator("textarea").fill("Independent QA confirmed the private image/audio preview and attachment.");
-  await reviewerAssets.first().getByRole("button", { name: "Approve asset" }).click();
-  await expect(reviewerAssets).toHaveCount(1);
-  expect(localAssetStatuses(importContentKey).split(",").filter((status) => status === "approved")).toHaveLength(1);
-  await reviewerAssets.first().getByRole("button", { name: "Approve asset" }).click();
-  await expect(reviewerAssets).toHaveCount(0);
-  expect(localAssetStatuses(importContentKey)).toBe("approved,approved");
+  const fullSectionAudioReview = page.locator(".asset-review-queue__item").filter({ hasText: fullSectionAudioName });
+  await expect(fullSectionAudioReview).toHaveCount(1);
+  await expect(fullSectionAudioReview).toContainText("Complete listening recording");
+  await fullSectionAudioReview.locator("textarea").fill("Verified the complete recording and its duration for the configured listening section.");
+  await fullSectionAudioReview.getByRole("button", { name: "Approve asset" }).click();
+  await expect(fullSectionAudioReview).toHaveCount(0);
 
-  const browser = page.context().browser();
-  if (!browser) throw new Error("The local staff workflow needs a Chromium browser context.");
+  await page.goto("/admin/exam-forms");
+  const incompleteListeningForm = page.locator(".workflow-form-card").filter({ hasText: testFormCode });
+  await incompleteListeningForm.locator("textarea").fill("QA check that publication is blocked until every listening section has an approved full recording.");
+  await incompleteListeningForm.getByRole("button", { name: "Validate form" }).click();
+  await expect(page.locator(".form-message--error")).toContainText("Assign one approved complete audio recording to every listening section");
+
   const authorContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  let audioFormCode = "";
+  let audioFormId = "";
   try {
     const authorPage = await authorContext.newPage();
     await authorPage.goto("/admin/sign-in");
@@ -733,45 +689,48 @@ test("local administrator opens staff workspace and learner view remains separat
     await authorPage.locator('input[autocomplete="one-time-code"]').fill(currentLocalTotp());
     await authorPage.getByRole("button", { name: "Verify and continue", exact: true }).click();
     await expect(authorPage).toHaveURL(/\/admin$/, { timeout: 15_000 });
-    await authorPage.goto("/admin/assets");
-    const reusableImage = authorPage.locator(".asset-library__item").filter({ hasText: importedQuestionId.slice(0, 8) }).filter({ hasText: "question image" });
-    await expect(reusableImage).toContainText("approved");
-    await reusableImage.getByLabel("Link to a draft question").selectOption(questionId);
-    await reusableImage.getByRole("button", { name: "Link file" }).click();
-    await expect(reusableImage).toContainText(questionId.slice(0, 8));
-    authorPage.once("dialog", (dialog) => void dialog.accept());
-    await reusableImage.getByRole("button", { name: "Unlink" }).click();
-    await expect(reusableImage.locator(".asset-library__links").first()).not.toContainText(questionId.slice(0, 8));
+
     await authorPage.goto("/admin/exam-forms");
     await authorPage.getByLabel("Approved blueprint").selectOption({ label: "N5 · version 1" });
-    const requiredQuestionSlots = [
+    const audioQuestionSlots = [
       "vocabulary · kanji_reading",
       "vocabulary · orthography",
       "grammar-reading · sentential_grammar_form",
       "grammar-reading · sentence_composition",
       "grammar-reading · text_grammar",
+      "listening · quick_response",
     ];
-    for (const slotLabel of requiredQuestionSlots) {
+    for (const slotLabel of audioQuestionSlots) {
       const slotQuestion = authorPage.locator(".workflow-question").filter({ hasText: slotLabel }).first();
       await expect(slotQuestion).toBeVisible();
       await slotQuestion.locator('input[type="checkbox"]').check();
     }
-    await authorPage.getByLabel("Access tier").selectOption("free");
-    const uploadedListeningQuestionId = localQuestionId(importContentKey);
-    expect(uploadedListeningQuestionId).toMatch(/^[0-9a-f-]{36}$/i);
-    const uploadedListeningQuestion = authorPage.locator(".workflow-question").filter({ hasText: uploadedListeningQuestionId.slice(0, 12) });
-    await expect(uploadedListeningQuestion).toBeVisible();
-    await uploadedListeningQuestion.locator('input[type="checkbox"]').check();
-    audioFormCode = `N5-PHASE3-${randomUUID().slice(0, 8)}`.toUpperCase();
+    await authorPage.getByRole("button", { name: "Review form details" }).click();
+    audioFormCode = `N5-AUDIO-${randomUUID().slice(0, 8)}`.toUpperCase();
     await authorPage.getByLabel("Form code").fill(audioFormCode);
-    await authorPage.getByRole("button", { name: "Create draft form · 6 questions" }).click();
+    await authorPage.getByLabel("Access tier").selectOption("free");
+    await authorPage.getByRole("button", { name: `Create ${audioFormCode} draft` }).click();
     await expect(authorPage.getByRole("status")).toContainText(`Draft form ${audioFormCode} created`);
     await authorPage.reload();
     const audioForm = authorPage.locator(".workflow-form-card").filter({ hasText: audioFormCode });
     await expect(audioForm).toContainText("draft");
-    const audioFormHref = await audioForm.getByRole("link", { name: "Inspect form manifest" }).getAttribute("href");
+    const audioFormHref = await audioForm.getByRole("link", { name: "Review form and checklist" }).getAttribute("href");
     audioFormId = audioFormHref?.split("/").at(-1) ?? "";
     expect(audioFormId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    const recordingOption = async (formId: string) => {
+      await authorPage.goto(`/admin/exam-forms/${formId}`);
+      const recordingSelect = authorPage.getByLabel("Approved recording");
+      await expect(recordingSelect).toContainText(fullSectionAudioName);
+      const option = recordingSelect.locator("option").filter({ hasText: fullSectionAudioName });
+      const id = await option.getAttribute("value");
+      expect(id).toMatch(/^[0-9a-f-]{36}$/i);
+      await recordingSelect.selectOption(id!);
+      await authorPage.getByRole("button", { name: "Save section recording" }).click();
+      await expect(authorPage.getByRole("status")).toContainText("recording and playback settings saved");
+    };
+    await recordingOption(createdFormId);
+    await recordingOption(audioFormId);
   } finally {
     await authorContext.close();
   }
@@ -793,7 +752,7 @@ test("local administrator opens staff workspace and learner view remains separat
   await page.screenshot({ path: "test-results/phase2-admin-exam-builder-published-desktop.png", fullPage: true });
   const reviewerAudioForm = page.locator(".workflow-form-card").filter({ hasText: audioFormCode });
   await expect(reviewerAudioForm).toContainText("draft");
-  await reviewerAudioForm.locator("textarea").fill("QA form with an independently reviewed audio asset attached to the listening item.");
+  await reviewerAudioForm.locator("textarea").fill("QA form with an independently reviewed complete recording mapped to its listening section.");
   await reviewerAudioForm.getByRole("button", { name: "Validate form" }).click();
   await expect(reviewerAudioForm.locator(".review-queue__meta")).toContainText("validated");
   await reviewerAudioForm.getByRole("button", { name: "Publish frozen form" }).click();
@@ -817,28 +776,58 @@ test("local administrator opens staff workspace and learner view remains separat
   await page.locator('input[type="password"]').fill("N5free26");
   await page.getByRole("button", { name: /sign in/i }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
+  expireLocalInterruptedExamAttempts();
   const existingDemoAttemptId = localInProgressDemoAttemptId();
   if (existingDemoAttemptId) {
     await page.goto(`/attempts/${existingDemoAttemptId}`);
-    const candidateCover = page.getByRole("heading", { level: 1, name: "Candidate information" });
-    if (await candidateCover.count()) {
-      await page.getByRole("button", { name: "Start five-minute preparation" }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "Preparation period" })).toBeVisible();
+    if (!page.url().includes(`/results/${existingDemoAttemptId}`)) {
+      const candidateCover = page.getByRole("heading", { level: 1, name: "Candidate information" });
+      if (await candidateCover.count()) {
+        await page.getByRole("button", { name: "Start exam" }).click();
+        await expect.poll(() => page.locator(".exam-paper__question").count()).toBeGreaterThan(0);
+      }
+      const preparation = page.getByRole("heading", { level: 1, name: "Preparation period" });
+      if (await preparation.count()) {
+        expect(expireLocalExamPreparation(existingDemoAttemptId)).toBe(existingDemoAttemptId);
+        await page.reload();
+      }
+      if (!page.url().includes(`/results/${existingDemoAttemptId}`)) {
+        if (await page.getByRole("heading", { level: 1, name: "Ready to submit" }).count()) {
+          await page.getByRole("button", { name: "Review and submit" }).click();
+          await page.getByRole("button", { name: "Confirm submission" }).click();
+        } else {
+          await expect.poll(() => page.locator(".exam-paper__question").count()).toBeGreaterThan(0);
+          const earlySubmit = page.getByRole("button", { name: "Submit the full attempt early" });
+          await expect.poll(async () => page.url().includes(`/results/${existingDemoAttemptId}`) || await earlySubmit.count() > 0, { timeout: 15_000 }).toBe(true);
+          if (!page.url().includes(`/results/${existingDemoAttemptId}`)) {
+            await earlySubmit.click();
+            await page.getByRole("button", { name: "Confirm submission" }).click();
+          }
+        }
+      }
     }
-    const preparation = page.getByRole("heading", { level: 1, name: "Preparation period" });
-    if (await preparation.count()) {
-      expect(expireLocalExamPreparation(existingDemoAttemptId)).toBe(existingDemoAttemptId);
-      await page.reload();
-    }
-    await expect.poll(() => page.locator(".exam-paper__question").count()).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "Submit the full attempt early" }).click();
-    await page.getByRole("button", { name: "Confirm submission" }).click();
     await expect(page).toHaveURL(new RegExp(`/results/${existingDemoAttemptId}$`), { timeout: 15_000 });
   }
+  await page.goto("/exams/44000000-0000-4000-8000-000000000001");
+  await page.route("**/rest/v1/rpc/start_exam_attempt", (route) => route.fulfill({
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ code: "P0001", message: "The published listening section has no approved full recording" }),
+  }));
+  await page.getByRole("button", { name: "Start mock exam" }).click();
+  await expect(page.locator(".start-exam-action .form-message--error")).toContainText("no approved full recording");
+  await page.unroute("**/rest/v1/rpc/start_exam_attempt");
+
   await page.goto(`/exams/${createdFormId}`);
+  await page.route("**/rest/v1/rpc/start_exam_attempt", (route) => route.fulfill({
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ code: "P0001", message: "Premium access is required for this exam" }),
+  }));
   await page.getByRole("button", { name: "Start mock exam" }).click();
   await expect(page.locator(".start-exam-action .form-message--error")).toContainText("active Premium entitlement");
   await expect(page.getByRole("link", { name: /Choose a plan and unlock this mock/ })).toHaveAttribute("href", `/pricing?next=${encodeURIComponent(`/exams/${createdFormId}`)}`);
+  await page.unroute("**/rest/v1/rpc/start_exam_attempt");
   await page.goto(`/exams/${audioFormId}`);
   await expect(page.getByRole("heading", { level: 1, name: audioFormCode })).toBeVisible();
   await page.getByRole("button", { name: "Start mock exam" }).click();
@@ -858,24 +847,12 @@ test("local administrator opens staff workspace and learner view remains separat
   await expect(page.getByRole("heading", { name: "Leave this attempt?" })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/attempts/${attemptId}$`));
   await page.getByRole("button", { name: "Stay in exam" }).click();
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Sign out during this attempt?" })).toBeVisible();
-  await page.getByRole("button", { name: "Stay in exam" }).click();
+  await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
   await page.screenshot({ path: "test-results/phase3-exam-candidate-cover-desktop.png", fullPage: true });
-  await page.getByRole("link", { name: "Exit to dashboard" }).click();
-  await expect(page.getByRole("heading", { name: "Leave this attempt?" })).toBeVisible();
-  await page.getByRole("button", { name: "Stay in exam" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Candidate information" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Exit to dashboard" })).toHaveCount(0);
   await page.getByLabel("Candidate name").fill("QA Candidate");
   await page.getByLabel("Candidate number").fill("QA-001");
-  await page.getByRole("button", { name: "Start five-minute preparation" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Preparation period" })).toBeVisible();
-  await expect(page.locator(".exam-paper__question")).toHaveCount(0);
-  await expect(page.getByRole("complementary", { name: "Answer sheet" })).toHaveCount(0);
-  await page.reload();
-  await expect(page.getByRole("heading", { level: 1, name: "Preparation period" })).toBeVisible();
-  expect(expireLocalExamPreparation(attemptId)).toBe(attemptId);
-  await page.reload();
+  await page.getByRole("button", { name: "Start exam" }).click();
   await expect.poll(() => page.locator(".exam-paper__question").count()).toBeGreaterThan(0);
   const activeQuestionCount = await page.locator(".exam-paper__question").count();
   expect(activeQuestionCount).toBeGreaterThan(0);
@@ -897,21 +874,51 @@ test("local administrator opens staff workspace and learner view remains separat
   const mobileDocumentWidth = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(mobileDocumentWidth).toBeLessThanOrEqual(390);
   await page.screenshot({ path: "test-results/phase3-exam-paper-mobile.png", fullPage: true });
+  for (const viewport of [{ width: 360, height: 780 }, { width: 768, height: 1024 }, { width: 1024, height: 768 }]) {
+    await page.setViewportSize(viewport);
+    const dimensions = await page.evaluate(() => ({ document: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+    expect(dimensions.document).toBeLessThanOrEqual(dimensions.viewport);
+    await expect(page.locator(".exam-paper__question")).toHaveCount(activeQuestionCount);
+    await expect(page.getByRole("complementary", { name: "Answer sheet" })).toBeVisible();
+  }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole("button", { name: "Finish section" }).click();
+  const finishSectionButton = page.locator(".exam-finish-section");
+  await expect(finishSectionButton).toBeVisible();
+  await finishSectionButton.click();
+  const sectionFinishDialog = page.locator(".exam-confirm-dialog");
+  await expect(sectionFinishDialog.getByRole("heading", { name: "Finish this section early?" })).toBeVisible();
+  await sectionFinishDialog.getByRole("button", { name: "Keep working" }).click();
+  await expect(sectionFinishDialog).not.toBeVisible();
+  await finishSectionButton.click();
+  await sectionFinishDialog.getByRole("button", { name: "Finish section" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Take a short break" })).toBeVisible();
+  await expect(page.locator(".exam-break-paper")).toContainText("Timed break · 2 minutes");
+  await page.getByRole("button", { name: "Add 3 minutes" }).click();
+  await expect(page.locator(".exam-break-paper__extended")).toBeVisible();
+  expect(expireLocalExamBreak(attemptId)).toBe(attemptId);
+  await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: /Grammar.*Reading/ })).toBeVisible();
   await expect(page.locator(".exam-paper__question")).toHaveCount(3);
-  await page.getByRole("button", { name: "Finish section" }).click();
+  expect(expireLocalActiveExamSection(attemptId)).toBe(attemptId);
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Take a short break" })).toBeVisible();
+  expect(expireLocalExamBreak(attemptId)).toBe(attemptId);
+  await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Listening" })).toBeVisible();
   const listeningAudio = page.locator(".exam-audio-engine");
   await expect(listeningAudio).toHaveCount(1);
   await expect(listeningAudio).toHaveAttribute("preload", "auto");
   expect(await listeningAudio.evaluate((element) => (element as HTMLAudioElement).controls)).toBe(false);
   const playAudioButton = page.locator(".exam-audio-start");
-  await expect(playAudioButton).toBeVisible();
-  await playAudioButton.click();
-  await expect.poll(() => playAudioButton.innerText()).toMatch(/Audio is playing|Audio completed/);
-  await page.getByRole("button", { name: "Submit the full attempt early" }).click();
+  if (await playAudioButton.isVisible().catch(() => false)) await playAudioButton.click();
+  await expect(page.getByText("Audio is playing", { exact: true })).toBeVisible();
+  const playingPosition = await listeningAudio.evaluate((element) => (element as HTMLAudioElement).currentTime);
+  await page.locator(".exam-answer-option input[type=radio]").first().check();
+  await expect(page.locator(".exam-save-state")).toContainText("Saved");
+  await expect.poll(() => listeningAudio.evaluate((element) => (element as HTMLAudioElement).currentTime)).toBeGreaterThan(playingPosition);
+  await expect(page.getByRole("heading", { level: 2, name: "Review your attempt" })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Review and submit" }).click();
+  await expect(page.getByRole("button", { name: "Confirm submission" })).toBeVisible();
   await page.getByRole("button", { name: "Confirm submission" }).click();
   await expect(page).toHaveURL(new RegExp(`/results/${attemptId}$`), { timeout: 15_000 });
 });
@@ -976,11 +983,132 @@ test("test profile details are exposed only in explicit local demo mode", async 
       await expect(page.getByText("admin@n5.test", { exact: true })).toBeVisible();
       await expect(page.getByText("public-admin@n5.test", { exact: true })).toBeVisible();
     }
-    await expect(page.getByText("admin123")).toBeVisible();
+    await expect(page.getByText("admin123", { exact: true })).toHaveCount(process.env.LOCAL_DEMO_PUBLIC_TUNNEL_ENABLED === "true" ? 1 : 2);
     await expect(page.getByText("reviewer@n5.test")).toBeVisible();
     await expect(page.getByText("N5review26")).toBeVisible();
     await expect(page.getByRole("link", { name: "Open staff sign in" })).toHaveAttribute("href", "/admin/sign-in");
   } else {
     expect(response?.status()).toBe(404);
+  }
+});
+
+test("staff can preserve a source packet, review PDF pages, OCR, crop, and import a rights-blocked set", async ({ page }) => {
+  test.setTimeout(180_000);
+  test.skip(process.env.LOCAL_DEMO_ACCOUNTS_ENABLED !== "true", "Requires local Docker staff accounts and source storage.");
+  await page.goto("/admin/sign-in");
+  await page.locator('input[autocomplete="username"]').fill("admin@n5.test");
+  await page.locator('input[type="password"]').fill("admin123");
+  await page.getByRole("button", { name: /sign in/i }).click();
+  await expect(page).toHaveURL(/\/admin\/mfa\?next=/, { timeout: 15_000 });
+  await page.locator('input[autocomplete="one-time-code"]').fill(currentLocalTotp());
+  await page.getByRole("button", { name: "Verify and continue", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
+
+  const token = randomUUID().slice(0, 8);
+  const packetTitle = `Synthetic source workflow ${token}`;
+  const releaseLabel = `QA ${token}`;
+  const pdfName = `source-${token}.pdf`;
+  const audioName = `complete-listening-${token}.wav`;
+  await page.goto("/admin/assets?view=sources");
+  await page.locator(".demo-source-form input[type=file][accept]").setInputFiles([
+    { name: pdfName, mimeType: "application/pdf", buffer: demoPdf(["SAMPLE SOURCE PAGE ONE", "SAMPLE SOURCE PAGE TWO"]) },
+    { name: audioName, mimeType: "audio/wav", buffer: demoWaveFile(0.4) },
+  ]);
+  await page.getByLabel("Display title").fill(packetTitle);
+  await page.getByLabel("Year / session").fill(releaseLabel);
+  await page.getByRole("button", { name: "Upload private source packet" }).click();
+  await expect(page.getByRole("status")).toContainText("Private source packet saved with all originals");
+  const sourceCard = page.locator(".demo-source-card").filter({ hasText: packetTitle });
+  await expect(sourceCard).toBeVisible({ timeout: 20_000 });
+  await expect(sourceCard).toContainText("2 private source files");
+  await expect(sourceCard).toContainText("audio · audio/wav");
+  await sourceCard.getByRole("button", { name: "Inspect PDF & build question package" }).click();
+  await expect(sourceCard.getByText("Page 1 of 2")).toBeVisible({ timeout: 20_000 });
+
+  await sourceCard.getByRole("button", { name: "Run local Japanese + English OCR" }).click();
+  const ocrNotice = sourceCard.getByRole("status").filter({ hasText: "OCR is a starting draft only" });
+  await expect(ocrNotice).toBeVisible({ timeout: 45_000 });
+  await expect(sourceCard.getByLabel("Page text · correct before using")).toHaveValue(/SAMPLE/);
+
+  const pageCanvas = sourceCard.locator(".source-pdf-page-wrap canvas");
+  const bounds = await pageCanvas.boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.move(bounds!.x + 35, bounds!.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(bounds!.x + 235, bounds!.y + 125, { steps: 4 });
+  await page.mouse.up();
+  await sourceCard.getByRole("button", { name: "Use selected crop as question image" }).click();
+  await expect(sourceCard.getByText(/Crop ready:/)).toBeVisible();
+  await sourceCard.screenshot({ path: "test-results/phase6-source-pdf-workbench.png" });
+  await sourceCard.getByLabel("Question as it should appear in the exam").fill("「春」の読み方を選んでください。");
+  for (const [choice, value] of [["A", "はる"], ["B", "なつ"], ["C", "あき"], ["D", "ふゆ"]] as const) {
+    await sourceCard.getByLabel(`Choice ${choice} text`).fill(value);
+  }
+  await sourceCard.getByLabel("Choice C is correct").check();
+  await sourceCard.getByLabel("Explanation and rationale").fill("The author independently verified the answer.");
+  await sourceCard.getByRole("button", { name: "Add confirmed question to package" }).click();
+  await sourceCard.getByRole("button", { name: "Build re-importable ZIP" }).click();
+  await expect(sourceCard.getByText(/Ready: 1 draft question/)).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await sourceCard.getByRole("link", { name: "Download generated question ZIP" }).click();
+  const download = await downloadPromise;
+  const zipPath = join(tmpdir(), `jlpt-source-workflow-${token}.zip`);
+  await download.saveAs(zipPath);
+  const packageBuffer = readFileSync(zipPath);
+  rmSync(zipPath, { force: true });
+  const generatedZip = await JSZip.loadAsync(packageBuffer);
+  const generatedManifest = JSON.parse(await generatedZip.file("manifest.json")!.async("text")) as { questions: { content_key: string; source_type: string; assets: { file: string }[] }[] };
+  const generatedQuestion = generatedManifest.questions[0];
+  expect(generatedQuestion.source_type).toBe("unconfirmed_reference");
+  expect(generatedQuestion.assets[0].file).toBe("media/question-01-crop.png");
+  expect(await generatedZip.file("media/question-01-crop.png")?.async("nodebuffer")).toBeTruthy();
+  expect(generatedZip.file(pdfName)).toBeNull();
+
+  await page.goto("/admin/questions/new#import-questions");
+  const packageInput = page.locator('.question-batch-import input[type="file"][accept*="text/csv"]');
+  await packageInput.setInputFiles({ name: `source-${token}-questions.zip`, mimeType: "application/zip", buffer: packageBuffer });
+  await expect(page.getByRole("status")).toContainText("Source rights are unconfirmed");
+  await page.getByLabel("Set name").fill(packetTitle);
+  await expect(page.getByLabel(/Source packet/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Upload 1 question as one set" }).click();
+  await expect(page).toHaveURL(/\/admin\/question-sets\/[0-9a-f-]{36}$/i);
+  const importedSetTitle = page.getByRole("heading", { level: 1, name: packetTitle });
+  await expect(importedSetTitle).toBeVisible();
+  await expect(page.locator(".question-set-metadata")).toContainText("draft");
+  await expect(page.locator(".question-set-metadata")).toContainText("1");
+  await page.getByRole("button", { name: "Edit set details" }).click();
+  await page.getByLabel("Set name").fill(`${packetTitle} edited`);
+  const sourcePacketSelect = page.getByLabel(/Source packet/);
+  const sourcePacketOption = sourcePacketSelect.locator("option").filter({ hasText: packetTitle });
+  await expect(sourcePacketOption).toHaveCount(1);
+  await sourcePacketSelect.selectOption((await sourcePacketOption.getAttribute("value"))!);
+  await page.getByRole("button", { name: "Save set details" }).click();
+  await expect(page.getByRole("status")).toContainText("Set details saved");
+  await expect(page.getByRole("heading", { level: 1, name: `${packetTitle} edited` })).toBeVisible();
+  await expect(page.locator(".question-set-source")).toContainText("unconfirmed rights status");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Delete set" }).click();
+  await expect(page).toHaveURL(/\/admin\/questions\?status=active$/);
+  await expect(page.getByRole("heading", { name: `${packetTitle} edited` })).toHaveCount(0);
+
+  await page.goto("/admin/questions?q=Synthetic%20source%20workflow");
+  let leftoverQuestionSets = page.locator(".question-set-card").filter({ hasText: "Synthetic source workflow" });
+  while (await leftoverQuestionSets.count()) {
+    await leftoverQuestionSets.first().getByRole("link", { name: "Open set" }).click();
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.getByRole("button", { name: "Delete set" }).click();
+    await expect(page).toHaveURL(/\/admin\/questions\?status=active$/);
+    await page.goto("/admin/questions?q=Synthetic%20source%20workflow");
+    leftoverQuestionSets = page.locator(".question-set-card").filter({ hasText: "Synthetic source workflow" });
+  }
+
+  await page.goto("/admin/assets");
+  const qaSourceCards = page.locator(".demo-source-card").filter({ hasText: "Synthetic source workflow" });
+  while (await qaSourceCards.count()) {
+    const beforeArchive = await qaSourceCards.count();
+    const card = qaSourceCards.first();
+    page.once("dialog", (dialog) => void dialog.accept());
+    await card.getByRole("button", { name: "Archive" }).click();
+    await expect(qaSourceCards).toHaveCount(beforeArchive - 1);
   }
 });

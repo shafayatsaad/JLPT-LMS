@@ -5,6 +5,7 @@ import { PaperPanel, ProductPage, ProductSection } from "@/components/product-pa
 import { AdminNavigation } from "@/components/admin/admin-navigation";
 import { requireStaff } from "@/lib/auth";
 import { QuestionRevisionActions } from "@/components/admin/question-revision-actions";
+import type { EditableQuestionAsset } from "@/components/admin/question-asset-uploader";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +56,7 @@ export async function generateMetadata({ params }: { params: Promise<{ questionI
 export default async function AdminQuestionDetailPage({ params }: { params: Promise<{ questionId: string }> }) {
   const { questionId } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(questionId)) notFound();
-  const { supabase, user, role } = await requireStaff(["content_editor", "reviewer", "admin"], `/admin/questions/${questionId}`);
+  const { supabase, user, role } = await requireStaff(["admin", "reviewer", "content_editor"], `/admin/questions/${questionId}`);
   if (!supabase || !user) {
     return <ProductPage eyebrow="Staff workspace" title="Question revision unavailable" description="Connect Supabase and sign in with an authorized editor or reviewer account."><ProductSection title="Setup required"><PaperPanel><p>Question details require the content workflow to be configured.</p></PaperPanel></ProductSection></ProductPage>;
   }
@@ -75,6 +76,8 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
   let editError = false;
   let skillTags: string[] = [];
   let skillTagsError = false;
+  let draftAssets: EditableQuestionAsset[] = [];
+  let draftAssetsError = false;
   if (canEdit) {
     const result = await supabase.rpc("get_question_draft_for_edit", { p_question_id: questionId });
     if (result.error || !result.data || typeof result.data !== "object") editError = true;
@@ -84,6 +87,14 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
     const tags = tagIds.length ? await supabase.from("tags").select("slug").in("id", tagIds).eq("tag_type", "skill") : { data: [], error: null };
     skillTags = tags.data?.map((row) => row.slug) ?? [];
     skillTagsError = Boolean(links.error || tags.error);
+    const assetLinks = await supabase.from("question_assets").select("asset_id,purpose").eq("question_id", questionId);
+    const assetIds = assetLinks.data?.map((row) => row.asset_id) ?? [];
+    const assetMetadata = assetIds.length ? await supabase.from("content_assets").select("id,file_name,media_type,status").in("id", assetIds) : { data: [], error: null };
+    draftAssets = (assetLinks.data ?? []).flatMap((link) => {
+      const asset = assetMetadata.data?.find((row) => row.id === link.asset_id);
+      return asset ? [{ id: asset.id, file_name: asset.file_name, media_type: asset.media_type, status: asset.status, purpose: link.purpose }] : [];
+    });
+    draftAssetsError = Boolean(assetLinks.error || assetMetadata.error);
   }
 
   return (
@@ -102,10 +113,10 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
             </div>
             <div className="review-queue__content" lang="ja"><strong>Prompt</strong><p className="question-draft-preview">{contentText(question.prompt)}</p><strong>Options</strong><ol type="A">{(Array.isArray(question.options) ? question.options : []).map((option, index) => { const item = option as Record<string, unknown>; return <li key={`${question.id}-option-${index}`}><span>{contentText(item.content ?? item.text)}</span><code>{String(item.id ?? "")}</code></li>; })}</ol></div>
             <div className="review-queue__provenance"><strong>Source: {question.source_type.replaceAll("_", " ")}</strong><p>Reference: {question.source_reference || "Original content"}</p><p>Rights notes: {question.rights_notes || "Authored as original platform content"}</p><p>Author account: <code>{question.authored_by}</code></p></div>
-            {question.status === "needs_review" && (role === "reviewer" || isAdmin) ? <p><Link className="btn btn--primary" href="/admin/reviews">Open reviewer queue</Link></p> : null}
+            {question.status === "needs_review" && (role === "reviewer" || isAdmin) ? <p><Link className="btn btn--primary" href="/admin/questions?status=needs_review">Review in question sets</Link></p> : null}
             {question.status !== "draft" ? <p className="section-note">This revision is immutable. New revisions preserve this record and every published exam snapshot.</p> : null}
             {canManage ? <><h2>Revision history and actions</h2>{revisionHistoryError ? <p className="inline-notice">Revision history could not be loaded: {revisionHistoryError.message}</p> : <ol className="question-revision-history">{(revisionHistory ?? []).map((revision) => <li key={revision.id} aria-current={revision.id === question.id ? "page" : undefined}><Link href={`/admin/questions/${revision.id}`}>Revision {revision.revision}</Link><span className="status-chip status-chip--muted">{revision.status.replaceAll("_", " ")}</span><time dateTime={revision.created_at}>{prettyDate(revision.created_at)}</time></li>)}</ol>}<QuestionRevisionActions questionId={question.id} status={question.status} canManage={canManage} /></> : null}
-            {canEdit ? editError || !editData ? <p className="inline-notice">Draft editing is unavailable. Confirm migration 028 and the author/admin permission.</p> : <><h2>Edit draft</h2>{skillTagsError ? <p className="inline-notice">Skill tags could not be loaded. Save and submit are disabled to protect the existing tag list.</p> : null}<QuestionDraftEditor question={editData.question} answerKey={editData.answer_key} skillTags={skillTags} canAttachAssets={question.authored_by === user.id} tagsAvailable={!skillTagsError} /></> : null}
+            {canEdit ? editError || !editData ? <p className="inline-notice">Draft editing is unavailable. Confirm the question authoring migration and the author/admin permission.</p> : <><h2>Edit draft</h2>{skillTagsError ? <p className="inline-notice">Skill tags could not be loaded. Save and submit are disabled to protect the existing tag list.</p> : null}{draftAssetsError ? <p className="inline-notice">Attached media could not be loaded. File replacement is unavailable until the media list can be read.</p> : null}<QuestionDraftEditor question={editData.question} answerKey={editData.answer_key} skillTags={skillTags} assets={draftAssetsError ? [] : draftAssets} canAttachAssets={question.authored_by === user.id} tagsAvailable={!skillTagsError && !draftAssetsError} /></> : null}
           </>}
         </PaperPanel>
       </ProductSection>

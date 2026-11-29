@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { getBrowserStorageUrl } from "@/lib/supabase/storage-url";
 
 export const runtime = "nodejs";
 
@@ -117,10 +118,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ mes
   const { data: storagePath, error: pathError } = await supabase.rpc("get_support_attachment_storage_path", { p_message_id: messageId });
   if (pathError || typeof storagePath !== "string") return json(404, { error: "support.attachmentUnavailable" });
   const { data, error: signError } = await supabase.storage.from(BUCKET).createSignedUrl(storagePath, 300);
-  if (signError || !data?.signedUrl) return json(404, { error: "support.attachmentUnavailable" });
+  const signedUrl = getBrowserStorageUrl(data?.signedUrl);
+  if (signError || !signedUrl) return json(404, { error: "support.attachmentUnavailable" });
 
   return new Response(null, {
     status: 302,
-    headers: { Location: data.signedUrl, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" },
+    headers: { Location: signedUrl, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" },
   });
 }

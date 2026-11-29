@@ -82,6 +82,7 @@ export function ProfileForm({
         <select value={preferredLanguage} onChange={(event) => setPreferredLanguage(event.target.value)}>
           <option value="en">{t("common.english")}</option>
           <option value="bn">{t("common.bangla")}</option>
+          <option value="ja">{t("common.japanese")}</option>
         </select>
         <span className="field-hint">{t("profile.languageHint")}</span>
       </label>

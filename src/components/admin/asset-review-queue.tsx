@@ -12,10 +12,17 @@ export type AssetReviewItem = {
   duration_seconds: number | null;
   uploaded_by: string | null;
   created_at: string;
-  question_id: string;
+  question_id: string | null;
   purpose: string;
   question_prompt: unknown;
+  file_name: string | null;
+  file_size_bytes: number | null;
 };
+
+function fileSize(value: number | null) {
+  if (!value || value < 1) return "Size unavailable";
+  return value < 1024 * 1024 ? `${Math.ceil(value / 1024)} KB` : `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
 
 function renderPrompt(value: unknown): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
@@ -55,6 +62,10 @@ export function AssetReviewQueue({ rows }: { rows: AssetReviewItem[] }) {
 
   async function decide(row: AssetReviewItem, decision: "approved" | "rejected" | "needs_changes") {
     setError("");
+    if (decision !== "approved" && (notes[row.id]?.trim().length ?? 0) < 5) {
+      setError("Add a short review reason before returning or rejecting this asset.");
+      return;
+    }
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
       setError("Supabase is not configured in this browser session.");
@@ -81,9 +92,10 @@ export function AssetReviewQueue({ rows }: { rows: AssetReviewItem[] }) {
     <div className="asset-review-queue">
       {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
       {visibleRows.map((row) => (
-        <article className="asset-review-queue__item" key={`${row.id}:${row.question_id}`}>
-          <div className="review-queue__meta"><span>{row.media_type}</span><span>{row.status}</span><span>{row.purpose.replaceAll("_", " ")}</span><code>{row.id.slice(0, 8)}</code></div>
-          <div className="asset-review-queue__question"><strong>Attached question</strong><p lang="ja">{renderPrompt(row.question_prompt)}</p><code>{row.question_id}</code></div>
+        <article className="asset-review-queue__item" key={`${row.id}:${row.question_id ?? "section-audio"}`} aria-label={`Review ${row.file_name ?? row.purpose}`}>
+          <div className="review-queue__meta"><span>{row.media_type}</span><span>{row.status}</span><span>{row.purpose.replaceAll("_", " ")}</span><span>{fileSize(row.file_size_bytes)}</span><code>{row.id.slice(0, 8)}</code></div>
+          {row.question_id ? <div className="asset-review-queue__question"><strong>Attached question</strong><p lang="ja">{renderPrompt(row.question_prompt)}</p><code>{row.question_id}</code></div>
+            : <div className="asset-review-queue__question"><strong>Complete listening recording</strong><p>{row.file_name ?? "Full section audio"} · review the original recording before it is assigned to a form.</p></div>}
           <div className="asset-review-queue__preview">
             {urls[row.id] ? row.media_type.startsWith("audio/")
               ? <audio controls preload="metadata" src={urls[row.id]}>Audio playback is not supported by this browser.</audio>
@@ -91,11 +103,11 @@ export function AssetReviewQueue({ rows }: { rows: AssetReviewItem[] }) {
               : <p>Loading a private review preview…</p>}
           </div>
           <p className="asset-review-queue__meta">Uploaded {new Date(row.created_at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} · Uploader {row.uploaded_by ?? "legacy record"}{row.duration_seconds ? ` · ${row.duration_seconds}s` : ""}</p>
-          <label className="review-queue__notes">Review note <span className="field-optional">Optional</span><textarea maxLength={2000} value={notes[row.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [row.id]: event.target.value }))} /></label>
+          <label className="review-queue__notes">Review note <span className="field-optional">Required to return or reject · optional to approve</span><textarea maxLength={2000} minLength={5} value={notes[row.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [row.id]: event.target.value }))} /></label>
           <div className="review-queue__actions">
             <button className="btn btn--primary" type="button" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>{busyId === row.id ? "Saving…" : "Approve asset"}</button>
-            <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void decide(row, "needs_changes")}>Return for changes</button>
-            <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void decide(row, "rejected")}>Reject asset</button>
+            <button className="btn btn--secondary" type="button" disabled={busyId === row.id || (notes[row.id]?.trim().length ?? 0) < 5} onClick={() => void decide(row, "needs_changes")}>Return for changes</button>
+            <button className="btn btn--secondary" type="button" disabled={busyId === row.id || (notes[row.id]?.trim().length ?? 0) < 5} onClick={() => void decide(row, "rejected")}>Reject asset</button>
           </div>
         </article>
       ))}

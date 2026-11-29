@@ -1,6 +1,6 @@
 begin;
 
-select plan(31);
+select plan(36);
 
 insert into auth.users (id, email)
 values
@@ -119,14 +119,35 @@ select is((select count(*) from public.attempt_sections s join public.exam_attem
 select is((select candidate_name from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'Candidate account', 'the cover pre-fills the learner display name');
 select is(jsonb_array_length(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'questions'), 0, 'the cover payload contains no questions or answer bubbles');
 select ok(public.begin_exam_preparation((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'Exam Candidate', 'N5-42') is not null, 'candidate confirmation starts preparation');
-select is((select extract(epoch from (preparation_deadline_at - preparation_started_at))::integer from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 300, 'preparation is exactly five server-timed minutes');
+select is((select extract(epoch from (preparation_deadline_at - preparation_started_at))::integer from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 0, 'candidate confirmation starts the exam without a preparation delay');
 select is((select candidate_name from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'Exam Candidate', 'confirmed candidate name is persisted on the attempt');
 select is((select candidate_number from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'N5-42', 'optional candidate number is persisted on the attempt');
 select is(public.begin_exam_preparation((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'Different Name', null), (select preparation_deadline_at from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'repeating preparation start is idempotent');
 select is((select candidate_name from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 'Exam Candidate', 'an idempotent retry cannot change saved candidate details');
-select throws_ok('select public.submit_exam_attempt((select id from public.exam_attempts where user_id = auth.uid() and status = ''in_progress''))', 'P0001', 'Complete the preparation window before submitting the exam', 'the server rejects submission before preparation ends');
-select is(jsonb_array_length(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'questions'), 0, 'questions remain locked throughout preparation');
+select throws_ok('select public.submit_exam_attempt((select id from public.exam_attempts where user_id = auth.uid() and status = ''in_progress''))', 'P0001', 'Complete all exam sections and breaks before submitting the exam', 'the server requires the configured sections and breaks before submission');
+select is(jsonb_array_length(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'questions'), 1, 'the first section and its questions open immediately after candidate confirmation');
 select is(public.start_exam_attempt('76000000-0000-4000-8000-000000000001', '79000000-0000-4000-8000-000000000001'), public.start_exam_attempt('76000000-0000-4000-8000-000000000001', '79000000-0000-4000-8000-000000000001'), 'repeating the start request does not create another attempt');
+reset role;
+reset request.jwt.claim.sub;
+insert into public.attempt_sections (attempt_id, section_code, section_order, status, duration_seconds)
+select id, 'grammar_reading', 2, 'locked', 60 from public.exam_attempts where user_id = '71000000-0000-4000-8000-000000000005' and status = 'in_progress';
+update public.attempt_sections s set deadline_at = now() + interval '10 minutes'
+from public.exam_attempts a where a.id = s.attempt_id and a.user_id = '71000000-0000-4000-8000-000000000005' and s.status = 'active';
+update public.exam_attempts set deadline_at = now() + interval '10 minutes'
+where user_id = '71000000-0000-4000-8000-000000000005' and status = 'in_progress';
+set local role authenticated;
+set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000005';
+select ok((public.advance_exam_section((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->>'break_started')::boolean, 'a learner can finish a paper section before its timer reaches zero');
+select ok(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'attempt'->>'break_deadline_at' is not null, 'an early section finish starts a persistent break');
+select is((select extract(epoch from (break_deadline_at - break_started_at))::integer from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'), 120, 'an early section finish keeps the configured two-minute break');
+select is(extract(epoch from (public.extend_exam_section_break((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress')) - (select break_deadline_at from public.exam_attempts where user_id = auth.uid() and status = 'in_progress')))::integer, 180, 'the break can be extended by three minutes exactly once');
+reset role;
+reset request.jwt.claim.sub;
+update public.exam_attempts set break_deadline_at = now() - interval '1 second'
+where user_id = '71000000-0000-4000-8000-000000000005' and status = 'in_progress';
+set local role authenticated;
+set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000005';
+select is(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'active_section'->>'section_code', 'grammar_reading', 'the next section starts automatically after the break expires');
 
 reset role;
 reset request.jwt.claim.sub;
@@ -137,8 +158,8 @@ where user_id = '71000000-0000-4000-8000-000000000005' and status = 'in_progress
 set local role authenticated;
 set local request.jwt.claim.sub = '71000000-0000-4000-8000-000000000005';
 
-select is(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'active_section'->>'section_code', 'vocabulary', 'the server opens the first section after the preparation deadline');
-select is(jsonb_array_length(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'questions'), 1, 'the first question becomes available only after server catch-up');
+select is(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'active_section'->>'section_code', 'grammar_reading', 'the next section remains active after a reconnect');
+select is(jsonb_array_length(public.get_exam_attempt_payload((select id from public.exam_attempts where user_id = auth.uid() and status = 'in_progress'))->'questions'), 0, 'the new section exposes only questions assigned to that section');
 
 select * from finish();
 rollback;

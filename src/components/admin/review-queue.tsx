@@ -48,6 +48,10 @@ export function ReviewQueue({ rows }: { rows: ReviewQueueItem[] }) {
 
   async function decide(id: string, decision: "approved" | "rejected" | "needs_changes") {
     setError("");
+    if (decision !== "approved" && (notes[id]?.trim().length ?? 0) < 5) {
+      setError("Add a short review reason before returning or rejecting this question.");
+      return;
+    }
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
       setError("Supabase is not configured in this browser session.");
@@ -75,11 +79,11 @@ export function ReviewQueue({ rows }: { rows: ReviewQueueItem[] }) {
           <div className="review-queue__content" lang="ja"><strong>Prompt</strong><div>{renderContent(row.prompt, `${row.id}-prompt`)}</div><strong>Options</strong><ol type="A">{(Array.isArray(row.options) ? row.options : []).map((option, index) => { const value = option as Record<string, unknown>; return <li key={`${row.id}-option-${index}`}><span>{renderContent(value.content ?? value.text, `${row.id}-option-${index}`)}</span>{String(value.id) === row.correct_option_id ? <em>Correct answer</em> : null}</li>; })}</ol></div>
           <div className="review-queue__answer-key"><strong>Explanation and distractors</strong><p>{jsonSummary(row.explanation)}</p><p>{jsonSummary(row.distractor_rationales)}</p></div>
           <div className="review-queue__provenance"><strong>Source: {row.source_type.replaceAll("_", " ")}</strong><p>Reference: {row.source_reference || "Original content"}</p><p>Rights notes: {row.rights_notes || "Authored as original platform content"}</p><p>Author account: <code>{row.authored_by}</code></p></div>
-          <label className="review-queue__notes">Review note <span className="field-optional">Optional</span><textarea maxLength={2000} value={notes[row.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [row.id]: event.target.value }))} /></label>
+          <label className="review-queue__notes">Review note <span className="field-optional">Required to return or reject · optional to approve</span><textarea maxLength={2000} minLength={5} value={notes[row.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [row.id]: event.target.value }))} /></label>
           <div className="review-queue__actions">
             <button className="btn btn--primary" type="button" disabled={busyId === row.id} onClick={() => decide(row.id, "approved")}>{busyId === row.id ? "Saving…" : "Approve"}</button>
-            <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => decide(row.id, "needs_changes")}>Return for changes</button>
-            <button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => decide(row.id, "rejected")}>Reject</button>
+            <button className="btn btn--secondary" type="button" disabled={busyId === row.id || (notes[row.id]?.trim().length ?? 0) < 5} onClick={() => decide(row.id, "needs_changes")}>Return for changes</button>
+            <button className="btn btn--secondary" type="button" disabled={busyId === row.id || (notes[row.id]?.trim().length ?? 0) < 5} onClick={() => decide(row.id, "rejected")}>Reject</button>
           </div>
         </article>
       ))}

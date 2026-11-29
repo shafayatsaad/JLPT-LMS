@@ -27,6 +27,7 @@
     "demo:local:docker:lan": "powershell -ExecutionPolicy Bypass -File scripts/start-local-docker-app.ps1 -Lan",
     "demo:local:docker:remote": "powershell -ExecutionPolicy Bypass -File scripts/start-local-docker-remote.ps1",
     "demo:local:docker:stop": "powershell -ExecutionPolicy Bypass -File scripts/start-local-docker-app.ps1 -Stop",
+    "demo:purge:local": "powershell -ExecutionPolicy Bypass -File scripts/purge-local-demo.ps1",
     "supabase:test": "supabase test db",
     "supabase:audit": "node scripts/audit-supabase-schema.cjs",
     "supabase:content-audit": "node scripts/audit-published-exams.cjs"

@@ -16,8 +16,14 @@ export function StartExamButton({ examFormId, activeAttemptId }: { examFormId: s
 
   async function start() {
     if (activeAttemptId) {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+      }
       router.push(`/attempts/${activeAttemptId}`);
       return;
+    }
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
     }
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
@@ -36,7 +42,17 @@ export function StartExamButton({ examFormId, activeAttemptId }: { examFormId: s
       const message = startError?.message ?? "This exam could not be started.";
       const requiresPremium = message.includes("Premium access");
       setPremiumRequired(requiresPremium);
-      setError(requiresPremium ? t("examDetails.premiumRequired") : t("examDetails.startError"));
+      if (requiresPremium) {
+        setError(t("examDetails.premiumRequired"));
+      } else if (/listening section has no approved full recording|full recording needs a verified duration/i.test(message)) {
+        setError(t("examDetails.audioNotReady"));
+      } else if (/answer key|question image or audio asset|blueprint|section timing|section duration/i.test(message)) {
+        setError(t("examDetails.contentNotReady"));
+      } else if (/Finish or submit your active exam before starting another/i.test(message)) {
+        setError("Another mock is already underway. Continue that attempt before starting a different exam.");
+      } else {
+        setError(t("examDetails.startError"));
+      }
       return;
     }
     router.push(`/attempts/${data}`);

@@ -40,23 +40,15 @@ export const ADMIN_NAVIGATION_GROUPS: readonly AdminNavigationGroup[] = [
   },
   {
     id: "question-bank",
-    title: "Question Bank",
+    title: "Question Sets",
     landingHref: "/admin/questions",
     items: [
-      { href: "/admin/questions", title: "All questions", roles: contentStaff },
-      { href: "/admin/questions/new", title: "Upload content", roles: editors },
-      { href: "/admin/assets", title: "Files & media", roles: contentStaff },
-      { href: "/admin/reviews", title: "Review", roles: reviewers },
-      { href: "/admin/sources", title: "Source files", roles: contentStaff },
-      // Kept as a compatibility route until old bookmarks have been migrated.
-      { href: "/admin/content", title: "Question Bank", roles: contentStaff },
+      { href: "/admin/questions", title: "Question sets", roles: contentStaff },
+      { href: "/admin/questions/new", title: "Upload set", roles: editors },
+      { href: "/admin/assets", title: "Media review", roles: contentStaff },
+      { href: "/admin/reviews", title: "Review sets", roles: reviewers },
     ],
-    tabs: [
-      { href: "/admin/questions", title: "All questions" },
-      { href: "/admin/questions/new", title: "Upload content" },
-      { href: "/admin/assets", title: "Files & media" },
-      { href: "/admin/reviews", title: "Review" },
-    ],
+    tabs: [{ href: "/admin/questions", title: "Question sets" }],
   },
   {
     id: "exam-manager",

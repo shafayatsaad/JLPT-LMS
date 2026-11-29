@@ -4,13 +4,15 @@ import { useRef, useState } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
 
+export type EditableQuestionAsset = { id: string; file_name: string | null; media_type: string; status: string; purpose: string };
+
 const allowedTypes = new Set([
   "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/wav", "audio/webm",
   "image/jpeg", "image/png", "image/webp",
 ]);
 const maxBytes = 25 * 1024 * 1024;
 
-export function QuestionAssetUploader({ questionId, onPendingChange }: { questionId: string; onPendingChange: (pending: boolean) => void }) {
+export function QuestionAssetUploader({ questionId, assets = [], onPendingChange }: { questionId: string; assets?: EditableQuestionAsset[]; onPendingChange: (pending: boolean) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [purpose, setPurpose] = useState("question_audio");
@@ -18,6 +20,7 @@ export function QuestionAssetUploader({ questionId, onPendingChange }: { questio
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [attachedAssets, setAttachedAssets] = useState(assets);
 
   async function upload() {
     setError("");
@@ -104,9 +107,32 @@ export function QuestionAssetUploader({ questionId, onPendingChange }: { questio
     if (inputRef.current) inputRef.current.value = "";
   }
 
+  async function removeAsset(asset: EditableQuestionAsset) {
+    if (!window.confirm(`Remove “${asset.file_name ?? asset.media_type}” from this draft? If no other question uses it, its private file will also be deleted.`)) return;
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || busy) return setError("Your staff session is unavailable. Sign in again and retry.");
+    setBusy(true); setError(""); setMessage("");
+    const { data, error: removeError } = await supabase.rpc("remove_question_draft_asset", { p_question_id: questionId, p_asset_id: asset.id });
+    if (removeError) {
+      setError(removeError.message);
+      setBusy(false);
+      return;
+    }
+    const result = data as { storage_path?: unknown } | null;
+    const storagePath = typeof result?.storage_path === "string" ? result.storage_path : null;
+    if (storagePath) {
+      const { error: storageError } = await supabase.storage.from("jlpt-question-assets").remove([storagePath]);
+      if (storageError) setError(`The media link was removed, but private file cleanup reported: ${storageError.message}`);
+    }
+    setAttachedAssets((current) => current.filter((row) => row.id !== asset.id));
+    setMessage(storagePath ? "Media removed. Choose its replacement file below." : "Media unlinked from this question. A shared or reviewed original was kept.");
+    setBusy(false);
+  }
+
   return (
     <section className="question-asset-uploader" aria-labelledby="question-assets-heading">
       <div><h3 id="question-assets-heading">Question media</h3><p>Upload private audio or image content. Each asset goes through separate review.</p></div>
+      {attachedAssets.length ? <ul className="question-asset-uploader__existing" aria-label="Attached media files">{attachedAssets.map((asset) => <li key={asset.id}><span><strong>{asset.file_name ?? asset.media_type}</strong><small>{asset.media_type} · {asset.purpose.replaceAll("_", " ")} · {asset.status.replaceAll("_", " ")}</small></span><button className="text-link" type="button" disabled={busy} onClick={() => void removeAsset(asset)}>Remove / replace</button></li>)}</ul> : <p className="field-hint">No media attached. To replace a file, remove it here and upload the replacement.</p>}
       <div className="question-asset-uploader__fields">
         <label>Media file<input ref={inputRef} type="file" accept="audio/*,image/jpeg,image/png,image/webp" disabled={busy || Boolean(assetId)} onChange={(event) => { const nextFile = event.target.files?.[0] ?? null; setFile(nextFile); onPendingChange(Boolean(nextFile)); }} /></label>
         <label>Purpose<select value={purpose} disabled={busy || Boolean(assetId)} onChange={(event) => setPurpose(event.target.value)}><option value="question_audio">Question audio</option><option value="question_image">Question image</option><option value="stimulus_audio">Shared stimulus audio</option><option value="stimulus_image">Shared stimulus image</option></select></label>

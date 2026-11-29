@@ -200,7 +200,7 @@ export type BlueprintReviewItem = {
   slots: { slot_order: number; test_section_code: string; score_category_code: string; item_type_code: string; question_quota: number; section_duration_seconds: number; required_asset_types: string[] }[];
 };
 
-export function BlueprintReviewQueue({ rows }: { rows: BlueprintReviewItem[] }) {
+export function BlueprintReviewQueue({ rows, currentUserId, isAdmin = false }: { rows: BlueprintReviewItem[]; currentUserId: string; isAdmin?: boolean }) {
   const router = useRouter();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState("");
@@ -224,12 +224,16 @@ export function BlueprintReviewQueue({ rows }: { rows: BlueprintReviewItem[] }) 
   if (!rows.length) return <div className="empty-state"><p>No blueprints are waiting for review.</p></div>;
   return <div className="review-queue">
     {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
-    {rows.map((row) => <article className="review-queue__item" key={row.id}>
+    {rows.map((row) => {
+      const isAuthor = row.created_by === currentUserId;
+      const canReview = !isAuthor || isAdmin;
+      return <article className="review-queue__item" key={row.id}>
       <div className="review-queue__meta"><span>{row.level} · v{row.version}</span><span>{row.slots.length} slots</span><code>{row.id.slice(0, 8)}</code></div>
       <div className="table-scroll"><table><thead><tr><th>Section</th><th>Category</th><th>Item type</th><th>Quota</th><th>Timing</th><th>Required media</th></tr></thead><tbody>{row.slots.map((slot) => <tr key={slot.slot_order}><td>{slot.test_section_code}</td><td>{slot.score_category_code}</td><td>{slot.item_type_code}</td><td>{slot.question_quota}</td><td>{Math.round(slot.section_duration_seconds / 60)} min</td><td>{slot.required_asset_types.join(", ") || "—"}</td></tr>)}</tbody></table></div>
       <p className="review-queue__provenance">Author account: <code>{row.created_by}</code></p>
       <label className="review-queue__notes">Review note <span className="field-optional">Optional</span><textarea maxLength={2000} value={notes[row.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [row.id]: event.target.value }))} /></label>
-      <div className="review-queue__actions"><button className="btn btn--primary" type="button" disabled={busyId === row.id} onClick={() => void decide(row.id, "approved")}>{busyId === row.id ? "Saving…" : "Approve blueprint"}</button><button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void decide(row.id, "needs_changes")}>Return for changes</button><button className="btn btn--secondary" type="button" disabled={busyId === row.id} onClick={() => void decide(row.id, "rejected")}>Reject blueprint</button></div>
-    </article>)}
+      <div className="review-queue__actions"><button className="btn btn--primary" type="button" disabled={!canReview || busyId === row.id} onClick={() => void decide(row.id, "approved")}>{busyId === row.id ? "Saving…" : "Approve blueprint"}</button><button className="btn btn--secondary" type="button" disabled={!canReview || busyId === row.id} onClick={() => void decide(row.id, "needs_changes")}>Return for changes</button><button className="btn btn--secondary" type="button" disabled={!canReview || busyId === row.id} onClick={() => void decide(row.id, "rejected")}>Reject blueprint</button>{isAuthor && !isAdmin ? <span className="section-note">Only an administrator may review an administrator-authored blueprint.</span> : null}</div>
+    </article>;
+    })}
   </div>;
 }

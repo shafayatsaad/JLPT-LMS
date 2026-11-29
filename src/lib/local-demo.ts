@@ -19,7 +19,9 @@ export function isLocalDemoEnvironment() {
 }
 
 export function isLocalQaExamFormCode(formCode: string) {
-  return /^N[1-5]-PHASE\d+-/i.test(formCode);
+  // Local fixture runs also created AUDIO/AUTHORING sample forms. Keep all of
+  // those generated records out of the learner library and normal staff queue.
+  return /^(?:DEMO-|N[1-5]-(?:PHASE\d+|AUDIO|AUTHORING)-)/i.test(formCode);
 }
 
 export function canSkipMfaForSharedRemoteDemoAdmin(email: string | null | undefined) {

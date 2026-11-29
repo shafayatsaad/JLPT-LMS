@@ -6,13 +6,11 @@ test("admin navigation uses the six requested areas without duplicate destinatio
   const groups = getVisibleAdminNavigationGroups(["admin"]);
   const items = groups.flatMap((group) => group.items);
 
-  assert.deepEqual(groups.map((group) => group.title), ["Dashboard", "Question Bank", "Exam Manager", "Students", "Payments", "Settings"]);
+  assert.deepEqual(groups.map((group) => group.title), ["Dashboard", "Question Sets", "Exam Manager", "Students", "Payments", "Settings"]);
   assert.equal(groups.map((group) => group.landingHref).length, 6);
-  assert.equal(items.length, 29);
+  assert.equal(items.length, 27);
   assert.equal(new Set(items.map((item) => item.href)).size, items.length);
-  assert.deepEqual(groups.find((group) => group.id === "question-bank").tabs.map((tab) => tab.title), [
-    "All questions", "Upload content", "Files & media", "Review",
-  ]);
+  assert.deepEqual(groups.find((group) => group.id === "question-bank").tabs.map((tab) => tab.title), ["Question sets"]);
 });
 
 test("content editor navigation keeps the authoring and exam workflows", () => {
@@ -24,8 +22,6 @@ test("content editor navigation keeps the authoring and exam workflows", () => {
     "/admin/questions",
     "/admin/questions/new",
     "/admin/assets",
-    "/admin/sources",
-    "/admin/content",
     "/admin/exam-forms",
     "/admin/blueprints",
     "/admin/exam-preview",
@@ -41,8 +37,6 @@ test("reviewer navigation contains content review and exam attempts but no user,
     "/admin/questions",
     "/admin/assets",
     "/admin/reviews",
-    "/admin/sources",
-    "/admin/content",
     "/admin/exam-forms",
     "/admin/blueprints",
     "/admin/exam-preview",

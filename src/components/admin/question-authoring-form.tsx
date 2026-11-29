@@ -29,13 +29,14 @@ export function QuestionAuthoringForm() {
   const [sectionCode, setSectionCode] = useState("vocabulary");
   const [categoryCode, setCategoryCode] = useState("language-knowledge-reading");
   const [itemTypeCode, setItemTypeCode] = useState("kanji-reading");
-  const [prompt, setPrompt] = useState("【DEMO】「水」を なんと よみますか。");
-  const [skillTags, setSkillTags] = useState("vocabulary, kanji-reading");
-  const [options, setOptions] = useState(["みず", "みせ", "みち", "みみ"]);
+  const [prompt, setPrompt] = useState("");
+  const [skillTags, setSkillTags] = useState("");
+  const [options, setOptions] = useState(["", "", "", ""]);
   const [correctOption, setCorrectOption] = useState("A");
-  const [explanationEn, setExplanationEn] = useState("水 is read みず in this context.");
-  const [explanationJa, setExplanationJa] = useState("この場合、「水」は「みず」と読みます。");
+  const [explanationEn, setExplanationEn] = useState("");
+  const [explanationJa, setExplanationJa] = useState("");
   const [explanationBn, setExplanationBn] = useState("");
+  const [rationales, setRationales] = useState<Record<"en" | "bn" | "ja", Record<string, string>>>({ en: {}, bn: {}, ja: {} });
   const [difficulty, setDifficulty] = useState("1");
   const [sourceType, setSourceType] = useState("original");
   const [sourceReference, setSourceReference] = useState("");
@@ -88,6 +89,10 @@ export function QuestionAuthoringForm() {
       setError("Submit the attached media for review before submitting the question.");
       return;
     }
+    if (questionId && sourceType === "unconfirmed_reference") {
+      setError("Source rights are unconfirmed. Keep this as a private draft until the owner confirms permission or a licensed/public-domain basis.");
+      return;
+    }
     const tags = parseSkillTags(skillTags);
     if (!tags.length || tags.length > 8 || tags.some((tag) => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tag))) {
       setError("Add one to eight unique skill tags using lowercase letters, numbers and hyphens (for example, vocabulary, kanji-reading).");
@@ -119,7 +124,7 @@ export function QuestionAuthoringForm() {
           ...(explanationJa.trim() ? { ja: explanationJa.trim() } : {}),
           ...(explanationBn.trim() ? { bn: explanationBn.trim() } : {}),
         },
-        p_distractor_rationales: {},
+        p_distractor_rationales: Object.fromEntries(Object.entries(rationales).map(([language, items]) => [language, Object.fromEntries(Object.entries(items).filter(([, value]) => value.trim()).map(([optionId, value]) => [optionId, value.trim()]))]).filter(([, items]) => Object.keys(items as Record<string, string>).length)),
         p_difficulty_estimate: Number(difficulty),
         p_source_type: sourceType,
         p_source_reference: sourceReference.trim() || null,
@@ -168,8 +173,26 @@ export function QuestionAuthoringForm() {
 
   function startAnotherDraft() {
     setQuestionId("");
+    setFamilyId("");
+    setRevision("1");
+    setLevel("N5");
+    setSectionCode("vocabulary");
+    setCategoryCode("language-knowledge-reading");
+    setItemTypeCode("kanji-reading");
+    setPrompt("");
+    setSkillTags("");
+    setOptions(["", "", "", ""]);
+    setCorrectOption("A");
+    setExplanationEn("");
+    setExplanationJa("");
+    setExplanationBn("");
+    setRationales({ en: {}, bn: {}, ja: {} });
+    setDifficulty("1");
+    setSourceType("original");
+    setSourceReference("");
+    setRightsNotes("");
+    setHasUnsubmittedAsset(false);
     setSubmitted(false);
-    setSkillTags("vocabulary, kanji-reading");
     setMessage("");
     setError("");
   }
@@ -178,39 +201,59 @@ export function QuestionAuthoringForm() {
     <form className="question-authoring-form" onSubmit={(event) => void saveDraft(event)}>
       <div className="question-authoring-form__intro">
         <span className="status-chip status-chip--muted">Draft only</span>
-        <p>This example is original demo content. Saving creates a draft and answer key; it does not publish an exam question.</p>
+        <p>Start with the paper content and choices. Saving creates a draft and answer key; it does not publish an exam question.</p>
       </div>
       <div className="question-authoring-form__grid">
-        <label>Question family UUID <span className="field-optional">Leave blank for a new question</span><input maxLength={36} disabled={Boolean(questionId) || submitted} placeholder="Existing family UUID for a new revision" value={familyId} onChange={(event) => setFamilyId(event.target.value)} /></label>
-        <label>Revision<input required type="number" min="1" max="9999" disabled={Boolean(questionId) || submitted} value={revision} onChange={(event) => setRevision(event.target.value)} /></label>
         <label>JLPT level<select value={level} disabled={Boolean(questionId) || submitted} onChange={(event) => changeLevel(event.target.value as JlptLevel)}>{levels.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>Test section<select value={activeSection.code} disabled={Boolean(questionId) || submitted} onChange={(event) => changeSection(event.target.value)}>{sectionOptions.map((section) => <option key={section.code} value={section.code}>{section.label}</option>)}</select></label>
         <label>Score category<select value={categoryCode} disabled={Boolean(questionId) || submitted} onChange={(event) => setCategoryCode(event.target.value)}>{categoryOptions.map((code) => <option key={code} value={code}>{code}</option>)}</select></label>
         <label>Question type<select value={itemTypeCode} disabled={Boolean(questionId) || submitted} onChange={(event) => setItemTypeCode(event.target.value)}>{itemTypeOptions.map((type) => <option key={type.code} value={type.code}>{type.label}</option>)}</select></label>
       </div>
 
-      <label>Question prompt<textarea required maxLength={4000} disabled={Boolean(questionId) || submitted} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></label>
+      <label>Question prompt<textarea required maxLength={4000} disabled={Boolean(questionId) || submitted} placeholder="Enter the complete question as it should appear in the paper." value={prompt} onChange={(event) => setPrompt(event.target.value)} /><span className="field-hint">For a paper blank, type （　　　）. For ruby, shared passages, images, or structured formatting, use the manifest importer.</span></label>
 
-      <label>Skill tags<input required maxLength={240} disabled={submitted} value={skillTags} onChange={(event) => setSkillTags(event.target.value)} /><span className="field-hint">Comma-separated slugs; these power targeted practice and review filters. Use one to eight, such as vocabulary, kanji-reading.</span></label>
+      <label>Skill tags <span className="field-optional">Required · 1–8 tags</span><input required maxLength={240} disabled={submitted} value={skillTags} onChange={(event) => setSkillTags(event.target.value)} /><span className="field-hint">Comma-separated lowercase tags for practice and review filters, such as vocabulary, kanji-reading.</span></label>
 
       <fieldset className="question-authoring-form__options" disabled={Boolean(questionId) || submitted}>
         <legend>Answer options</legend>
-        {options.map((value, index) => <label key={optionIds[index]}><span>{optionIds[index]}</span><input required maxLength={1000} value={value} onChange={(event) => setOptions((current) => current.map((option, optionIndex) => optionIndex === index ? event.target.value : option))} /></label>)}
+        <p className="field-hint">Enter all four choices as they should appear on the answer sheet.</p>
+        {options.map((value, index) => <label key={optionIds[index]}><span aria-hidden="true">{optionIds[index]}</span><input required aria-label={`Answer option ${optionIds[index]}`} maxLength={1000} value={value} onChange={(event) => setOptions((current) => current.map((option, optionIndex) => optionIndex === index ? event.target.value : option))} /></label>)}
         <label className="question-authoring-form__correct">Correct option<select value={correctOption} onChange={(event) => setCorrectOption(event.target.value)}>{optionIds.map((id) => <option key={id} value={id}>{id}</option>)}</select></label>
       </fieldset>
 
-      <div className="question-authoring-form__grid">
-        <label>Explanation · English<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} value={explanationEn} onChange={(event) => setExplanationEn(event.target.value)} /></label>
-        <label>Explanation · Japanese<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="ja" value={explanationJa} onChange={(event) => setExplanationJa(event.target.value)} /></label>
-        <label>Explanation · Bangla <span className="field-optional">Optional</span><textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="bn" value={explanationBn} onChange={(event) => setExplanationBn(event.target.value)} /></label>
-        <label>Difficulty<select value={difficulty} disabled={Boolean(questionId) || submitted} onChange={(event) => setDifficulty(event.target.value)}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-      </div>
+      <section className="question-authoring-form__preview" aria-label="Live exam question preview">
+        <header><span>Paper preview</span><small>Student view · answer key hidden</small></header>
+        <p lang="ja">{prompt.trim() || "Your complete question prompt will appear here."}</p>
+        <ol type="A">{options.map((value, index) => <li key={optionIds[index]}><span aria-hidden="true">{optionIds[index]}</span>{value.trim() || `Enter answer option ${optionIds[index]}`}</li>)}</ol>
+      </section>
 
-      <fieldset className="question-authoring-form__rights" disabled={Boolean(questionId) || submitted}>
-        <legend>Source and usage rights</legend>
-        <label>Source type<select value={sourceType} onChange={(event) => setSourceType(event.target.value)}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option></select></label>
-        {sourceType !== "original" ? <div className="question-authoring-form__grid"><label>Source reference<input required maxLength={500} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} /></label><label>Rights notes<input required maxLength={2000} value={rightsNotes} onChange={(event) => setRightsNotes(event.target.value)} /></label></div> : <p className="section-note">Use Original only for content authored by the platform team. Third-party material needs a source reference and rights notes.</p>}
-      </fieldset>
+      <label>Answer explanation · English<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} placeholder="Why is this the correct answer?" value={explanationEn} onChange={(event) => setExplanationEn(event.target.value)} /><span className="field-hint">Required for a draft: add an explanation here or in Japanese/Bangla under the advanced details.</span></label>
+      <details className="question-authoring-form__advanced">
+        <summary>Explain each wrong option <span>Optional · shown in answer review</span></summary>
+        <div className="question-authoring-form__grid question-authoring-form__advanced-grid">
+          {optionIds.filter((optionId) => optionId !== correctOption).map((optionId) => <fieldset className="question-authoring-form__rights" key={optionId}>
+            <legend>Option {optionId}</legend>
+            <label>Why it is wrong · English<textarea maxLength={1000} disabled={submitted} value={rationales.en[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, en: { ...current.en, [optionId]: event.target.value } }))} /></label>
+            <label>Why it is wrong · Bangla<textarea maxLength={1000} disabled={submitted} lang="bn" value={rationales.bn[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, bn: { ...current.bn, [optionId]: event.target.value } }))} /></label>
+            <label>Why it is wrong · Japanese<textarea maxLength={1000} disabled={submitted} lang="ja" value={rationales.ja[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, ja: { ...current.ja, [optionId]: event.target.value } }))} /></label>
+          </fieldset>)}
+        </div>
+      </details>
+      <details className="question-authoring-form__advanced">
+        <summary>More authoring details <span>Revision, explanations and rights</span></summary>
+        <div className="question-authoring-form__grid question-authoring-form__advanced-grid">
+          <label>Question family UUID <span className="field-optional">Leave blank for a new question</span><input maxLength={36} disabled={Boolean(questionId) || submitted} placeholder="Existing family UUID for a new revision" value={familyId} onChange={(event) => setFamilyId(event.target.value)} /></label>
+          <label>Revision<input required type="number" min="1" max="9999" disabled={Boolean(questionId) || submitted} value={revision} onChange={(event) => setRevision(event.target.value)} /></label>
+          <label>Difficulty<select value={difficulty} disabled={Boolean(questionId) || submitted} onChange={(event) => setDifficulty(event.target.value)}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>Explanation · Japanese<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="ja" value={explanationJa} onChange={(event) => setExplanationJa(event.target.value)} /></label>
+          <label>Explanation · Bangla <span className="field-optional">Optional</span><textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="bn" value={explanationBn} onChange={(event) => setExplanationBn(event.target.value)} /></label>
+          <fieldset className="question-authoring-form__rights" disabled={Boolean(questionId) || submitted}>
+            <legend>Source and usage rights</legend>
+            <label>Source type<select value={sourceType} onChange={(event) => setSourceType(event.target.value)}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option><option value="unconfirmed_reference">Unconfirmed reference · draft only</option></select><span className="field-hint">Unconfirmed source material can be saved privately, but cannot enter review or be published.</span></label>
+            {sourceType !== "original" ? <><label>Source reference<input required maxLength={500} value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} /></label><label>Rights notes<input required maxLength={2000} value={rightsNotes} onChange={(event) => setRightsNotes(event.target.value)} /></label></> : <p className="section-note">Use Original only for content authored by the platform team. Third-party material needs a source reference and rights notes.</p>}
+          </fieldset>
+        </div>
+      </details>
 
       {questionId ? <p className="question-authoring-form__id">Draft ID <code>{questionId}</code></p> : null}
       {questionId && !submitted ? <QuestionAssetUploader questionId={questionId} onPendingChange={setHasUnsubmittedAsset} /> : null}

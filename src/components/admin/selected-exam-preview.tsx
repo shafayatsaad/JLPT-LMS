@@ -2,10 +2,12 @@
 
 import { useMemo, useState } from "react";
 import styles from "@/components/selected-exam-preview.module.css";
+import { ContinuousAudioPlayer, type ListeningCue } from "@/components/exam/continuous-audio-player";
 
 export type SelectedPreviewAsset = { media_type: string; purpose: string; file_name: string | null; url: string | null; status?: string };
 export type SelectedPreviewQuestion = {
   id: string;
+  form_item_id: string;
   position: number;
   section_code: string;
   item_type_code: string;
@@ -15,7 +17,19 @@ export type SelectedPreviewQuestion = {
   options: Array<{ id: string; content?: unknown; text?: unknown }>;
   assets: SelectedPreviewAsset[];
 };
-export type SelectedPreviewSection = { code: string; duration_seconds: number; question_count: number };
+export type SelectedPreviewSection = {
+  code: string;
+  duration_seconds: number;
+  question_count: number;
+  section_audio?: {
+    file_name: string | null;
+    media_type: string;
+    duration_seconds: number | null;
+    url: string | null;
+    cue_map: ListeningCue[];
+    recovery_policy: "no_replay" | "one_recovery";
+  } | null;
+};
 
 function content(value: unknown): React.ReactNode {
   if (value === null || value === undefined || typeof value === "boolean") return null;
@@ -50,6 +64,7 @@ export function SelectedExamPreview({ formCode, level, version, status, title, d
 }) {
   const [activeView, setActiveView] = useState("cover");
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [audioCueItemId, setAudioCueItemId] = useState<string | null>(null);
   const activeSection = sections.find((section) => section.code === activeView);
   const activeQuestions = useMemo(() => activeSection ? questions.filter((question) => question.section_code === activeSection.code) : [], [activeSection, questions]);
   const answered = Object.keys(answers).length;
@@ -73,11 +88,22 @@ export function SelectedExamPreview({ formCode, level, version, status, title, d
       </div> : null}
       {activeSection ? <div className={styles.section}>
         <header className={styles.sectionHeader}><p>SECTION · {sections.findIndex((section) => section.code === activeSection.code) + 1}</p><h3>{activeSection.code.replaceAll("-", " ")}</h3><div><span>{activeSection.question_count} questions</span><span>{Math.floor(activeSection.duration_seconds / 60)} minutes</span></div><p>Choose the best answer for each question. Use the separate answer sheet to mark your response.</p></header>
-        {!activeQuestions.length ? <p className={styles.empty}>No questions are assigned to this section.</p> : activeQuestions.map((question) => <section className={styles.question} key={question.id}>
+        {activeSection.code.startsWith("listening") ? activeSection.section_audio?.url ? <div className={styles.sectionAudio}><ContinuousAudioPlayer
+          src={activeSection.section_audio.url}
+          fileName={activeSection.section_audio.file_name ?? `${activeSection.code} recording`}
+          durationSeconds={activeSection.section_audio.duration_seconds}
+          cues={activeSection.section_audio.cue_map}
+          recoveryPolicy={activeSection.section_audio.recovery_policy}
+          initialStatus="not_started"
+          labels={{ title: "Complete listening recording", preparing: "Loading and checking the complete recording…", ready: "Recording is ready. Start it when instructed.", playing: "Audio is playing", start: "Start Listening", recovery: "Use the one allowed recovery play", loadingError: "The recording could not be loaded. Check your connection, then try loading it again before starting.", noRecovery: "Playback was already started. This form does not allow another full play; the exam clock continues.", interrupted: "Playback stopped unexpectedly. The exam clock continues.", buffering: "Audio is buffering. Playback will resume at its current position if the connection recovers.", completed: "Audio completed", retryCompletion: "Retry saving completion", nowPlaying: "Now listening", invalidFile: "The recording could not be validated. Ask staff to check the uploaded file." }}
+          onCueChange={(cue) => setAudioCueItemId(cue?.form_item_id ?? null)}
+          preview
+        /></div> : <p className={styles.empty}>No complete approved recording is assigned to this listening section. It cannot be validated or published yet.</p> : null}
+        {!activeQuestions.length ? <p className={styles.empty}>No questions are assigned to this section.</p> : activeQuestions.map((question) => <section className={`${styles.question} ${audioCueItemId === question.form_item_id ? styles.questionAudioCue : ""}`} key={question.id}>
           <div className={styles.questionLabel}><strong>Question {question.position}</strong><span>{question.item_type_code.replaceAll("_", " ")}</span></div>
           {question.stimulus ? <div className={styles.stimulus}>{content(question.stimulus)}</div> : null}
           <div className={styles.prompt} lang="ja">{content(question.prompt)}</div>
-          {question.assets.map((asset, index) => <div className={styles.media} key={`${asset.purpose}:${index}`}>{asset.status && !["approved", "eligible_for_exam"].includes(asset.status) ? <p className={styles.assetNotice}>Staff preview · {asset.status.replaceAll("_", " ")} media; learners will not receive this unapproved file.</p> : null}{asset.url ? asset.media_type.startsWith("audio/") ? <audio controls preload="metadata" src={asset.url}>Audio playback is not supported by this browser.</audio> : asset.media_type.startsWith("image/") ? <img src={asset.url} alt={asset.file_name ?? `Question ${question.position} image`} /> : <a href={asset.url} download={asset.file_name ?? undefined}>Open {asset.file_name ?? "attached asset"}</a> : <p className={styles.assetNotice}>The private file could not be previewed.</p>}</div>)}
+          {question.assets.map((asset, index) => <div className={styles.media} key={`${asset.purpose}:${index}`}>{asset.status && !["approved", "eligible_for_exam"].includes(asset.status) ? <p className={styles.assetNotice}>Staff preview · {asset.status.replaceAll("_", " ")} media; learners will not receive this unapproved file.</p> : null}{asset.url ? asset.media_type.startsWith("audio/") ? activeSection.code.startsWith("listening") ? null : <audio controls preload="metadata" src={asset.url}>Audio playback is not supported by this browser.</audio> : asset.media_type.startsWith("image/") ? <img src={asset.url} alt={asset.file_name ?? `Question ${question.position} image`} /> : <a href={asset.url} download={asset.file_name ?? undefined}>Open {asset.file_name ?? "attached asset"}</a> : <p className={styles.assetNotice}>The private file could not be previewed.</p>}</div>)}
           <ol className={styles.options} type="A">{question.options.map((option) => <li key={option.id}><span className={styles.optionBullet}>{option.id}</span><span lang="ja">{content(option.content ?? option.text)}</span></li>)}</ol>
         </section>)}
         <div className={styles.pageFooter}><span>{activeSection.code} · {activeQuestions.length} items</span><button type="button" onClick={() => setActiveView("answers")}>Go to answer sheet →</button></div>

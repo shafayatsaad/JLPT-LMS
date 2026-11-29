@@ -2,6 +2,7 @@ import Link from "next/link";
 import { PaperPanel, ProductPage, ProductSection } from "@/components/product-page";
 import { AdminNavigation } from "@/components/admin/admin-navigation";
 import { requireStaff } from "@/lib/auth";
+import { isLocalDemoEnvironment } from "@/lib/local-demo";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Attempt monitor · Administration" };
@@ -34,11 +35,12 @@ function formatDate(value: string | null) {
   return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date);
 }
 
-export default async function AdminAttemptMonitorPage({ searchParams }: { searchParams: Promise<{ status?: string | string[]; q?: string | string[] }> }) {
+export default async function AdminAttemptMonitorPage({ searchParams }: { searchParams: Promise<{ status?: string | string[]; q?: string | string[]; include_demo?: string | string[] }> }) {
   const params = await searchParams;
   const rawStatus = typeof params.status === "string" ? params.status : "";
   const status = statuses.includes(rawStatus as typeof statuses[number]) ? rawStatus : "";
   const search = typeof params.q === "string" ? params.q.slice(0, 120).trim() : "";
+  const includeDemoAccounts = isLocalDemoEnvironment() && params.include_demo === "1";
   const { supabase } = await requireStaff(["admin", "reviewer"], "/admin/attempts");
   if (!supabase) {
     return <ProductPage eyebrow="Staff workspace" title="Attempt monitor unavailable" description="Connect Supabase and sign in with a reviewer or administrator account to inspect exam operations."><ProductSection title="Setup required"><PaperPanel><p>Apply the reconciled database migrations before monitoring learner attempts.</p></PaperPanel></ProductSection></ProductPage>;
@@ -48,6 +50,7 @@ export default async function AdminAttemptMonitorPage({ searchParams }: { search
     p_status: status || null,
     p_search: search || null,
     p_limit: 100,
+    p_include_demo: includeDemoAccounts,
   });
   const rows = Array.isArray(data) ? data as AttemptMonitorRow[] : [];
 
@@ -61,6 +64,7 @@ export default async function AdminAttemptMonitorPage({ searchParams }: { search
               <label>Attempt status<select name="status" defaultValue={status}><option value="">All statuses</option>{statuses.map((item) => <option value={item} key={item}>{item.replaceAll("_", " ")}</option>)}</select></label>
               <label>Form, learner name or full account ID<input name="q" defaultValue={search} maxLength={120} /></label>
             </div>
+            {isLocalDemoEnvironment() ? <label className="admin-export-form__sensitive"><input type="checkbox" name="include_demo" value="1" defaultChecked={includeDemoAccounts} /> Include local demo and test accounts</label> : null}
             <button className="btn btn--secondary" type="submit">Filter attempts</button>
           </form>
           {error ? <p className="inline-notice">Attempt data is unavailable. Confirm migration 027 and the reviewer/admin role.</p> : !rows.length ? <div className="empty-state"><p>No attempts match this view.</p></div> : <div className="table-scroll"><table><thead><tr><th>Attempt / learner</th><th>Form</th><th>Status</th><th>Section progress</th><th>Timing · UTC</th></tr></thead><tbody>{rows.map((row) => <tr key={row.attempt_id}>

@@ -14,7 +14,7 @@ npm ci
 npm run demo:local:docker
 ```
 
-Open `http://127.0.0.1:3002` and `/dev/test-accounts`. The page lists a subscribed demo learner, a separate no-entitlement learner for premium-lock checks, and staff profiles. The app image uses Node 22 and Next.js production startup. The launcher starts Supabase but does not call `db reset`, seed, or write to a hosted project. Existing local database and storage volumes are preserved.
+Open `http://127.0.0.1:3002` and `/dev/test-accounts`. The page lists a subscribed demo learner, a separate no-entitlement learner for premium-lock checks, and staff profiles. The app image uses Node 22, Next.js production startup, and local Tesseract Japanese/English OCR for the PDF-assisted content workbench. The launcher starts Supabase but does not call `db reset`, seed, or write to a hosted project. Existing local database and storage volumes are preserved.
 
 Stop only the app container:
 
@@ -76,11 +76,40 @@ npm run supabase:audit
 npm run supabase:config:validate
 ```
 
+## Run local acceptance checks
+
+With Docker/Supabase running locally, run the database rules, unit checks, typecheck and production-container browser suite:
+
+```powershell
+npx supabase test db
+npm run test:unit
+npm run typecheck
+npm run lint -- --quiet
+$env:PLAYWRIGHT_BASE_URL = "http://127.0.0.1:3002"
+$env:LOCAL_DEMO_ACCOUNTS_ENABLED = "true"
+npm run test:e2e
+Remove-Item Env:PLAYWRIGHT_BASE_URL, Env:LOCAL_DEMO_ACCOUNTS_ENABLED
+```
+
+The browser suite signs in with seeded local test profiles and exercises the staff MFA flow. These tests create synthetic QA records and recover retained test attempts; they do not reset the database. Do not run them against a hosted Supabase project.
+
 ## Database and content data
 
-- Migrations are in `supabase/migrations`; current Docker-local migration history is synced through `202611270058`.
+- Migrations are in `supabase/migrations`; current Docker-local migration history is synced through `202611290078`.
 - `npm run supabase:audit` and `npm run supabase:content-audit` use local Supabase CLI connection values and reject non-loopback URLs.
 - The normal Docker app launcher does not reset or reseed. The existing `npm run demo:local` script resets only the local Supabase database and loads demo seed data; it is a separate explicit operation and must not be used when you want to keep current test data.
+
+## Clear the tester sandbox after QA
+
+When testing is complete, run this single command from the project folder:
+
+```powershell
+npm run demo:purge:local
+```
+
+The script verifies that Supabase is the expected loopback Docker stack, shows the data it will remove, and requires you to type `DELETE ALL LOCAL DEMO DATA`. It removes every object from local Storage buckets and runs `supabase db reset --no-seed`, which recreates the schema from migrations without test accounts, demo records, payment history, attempts, authored content or seeds. It never passes `--remote` and does not delete project files, Docker volumes or hosted data. Cancel at the prompt to leave the local environment unchanged.
+
+This prepares an empty local schema for production configuration and rights-cleared launch data. It does not configure a hosting provider or make unreviewed content launch-ready.
 - Supabase owns database/storage volumes. The app container itself stores no learner records.
 
 ## Limits
@@ -88,4 +117,5 @@ npm run supabase:config:validate
 - This is a reproducible local simulation, not proof of production hosting readiness.
 - Database backup/restore and volume recovery have not been drilled. Keep a separate verified backup before any intentional local reset.
 - Real Google OAuth, email/SMS delivery, bKash/payment, Google Sheets and production monitoring are not part of this local container.
+- PDF page rendering/crop runs in the staff browser. OCR runs inside the Docker app container only; restarting with the existing Docker launcher rebuilds/reuses the image that includes Tesseract. No external OCR or AI request is made.
 - Docker's optional log Vector service has reported inability to connect to the Docker host logging endpoint; inspect `docker logs supabase_vector_JLPT_LMS` if local telemetry is needed.

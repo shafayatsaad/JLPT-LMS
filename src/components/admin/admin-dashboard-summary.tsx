@@ -26,8 +26,8 @@ function displayDate(value: string) {
 export function AdminDashboardSummary({ summary, canSeeAudit }: { summary: AdminDashboardData; canSeeAudit: boolean }) {
   const forms = Object.entries(summary.published_forms_by_level ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const tasks = [
-    { title: "Question drafts, including imports", value: summary.question_drafts, href: "/admin/content", action: "Organize content" },
-    { title: "Questions awaiting review", value: summary.questions_awaiting_review, href: "/admin/reviews", action: "Open review queue" },
+    { title: "Question drafts, including imports", value: summary.question_drafts, href: "/admin/questions", action: "Organize questions" },
+    { title: "Questions awaiting review", value: summary.questions_awaiting_review, href: "/admin/questions?status=needs_review&legacy=1", action: "Review in question sets" },
     { title: "Draft exam forms", value: summary.exam_form_drafts, href: "/admin/exam-forms", action: "Continue building" },
     { title: "Exam forms ready to publish", value: summary.exam_forms_ready_to_publish, href: "/admin/exam-forms", action: "Validate and publish" },
     { title: "Payment verifications pending", value: summary.pending_payment_reviews, href: "/admin/payments", action: "Verify a payment" },

@@ -13,6 +13,7 @@ export const proposedAccessRows = [
   { featureKey: "pricing.access.results", freeKey: "pricing.rawResults", premiumKey: "pricing.detailedResults" },
   { featureKey: "pricing.access.explanations", freeKey: "pricing.freeExplanations", premiumKey: "pricing.premiumExplanations" },
   { featureKey: "pricing.access.mistakes", freeKey: "pricing.recentMistakes", premiumKey: "pricing.fullNotebook" },
+  { featureKey: "pricing.access.mistakeQuiz", freeKey: "pricing.premiumOnly", premiumKey: "pricing.quizMistakes" },
   { featureKey: "pricing.access.progress", freeKey: "pricing.basicProgress", premiumKey: "pricing.fullProgress" },
   { featureKey: "pricing.access.ads", freeKey: "pricing.noAdsScope", premiumKey: "pricing.noAds" },
 ] as const;

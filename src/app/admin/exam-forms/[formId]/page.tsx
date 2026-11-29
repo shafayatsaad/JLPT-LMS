@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: { params: Promise<{ formId: s
 export default async function AdminExamFormDetailPage({ params }: { params: Promise<{ formId: string }> }) {
   const { formId } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(formId)) notFound();
-  const { supabase, role } = await requireStaff(["content_editor", "reviewer", "admin"], `/admin/exam-forms/${formId}`);
+  const { supabase, role } = await requireStaff(["admin", "reviewer", "content_editor"], `/admin/exam-forms/${formId}`);
   if (!supabase) {
     return <ProductPage eyebrow="Staff workspace" title="Exam form details unavailable" description="Connect Supabase and sign in with an authorized editor or reviewer account."><ProductSection title="Setup required"><PaperPanel><p>Apply the platform migrations before opening an exam form manifest.</p></PaperPanel></ProductSection></ProductPage>;
   }

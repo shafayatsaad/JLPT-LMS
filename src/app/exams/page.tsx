@@ -24,7 +24,7 @@ export default async function ExamLibraryPage({ searchParams }: { searchParams: 
     );
   }
 
-  let formsQuery = supabase.from("exam_forms").select("id,level,form_code,version,published_at,access_tier").eq("status", "published").order("published_at", { ascending: false });
+  let formsQuery = supabase.from("exam_forms").select("id,level,form_code,version,published_at,access_tier").eq("status", "published").eq("is_frozen", true).order("published_at", { ascending: false });
   if (level) formsQuery = formsQuery.eq("level", level);
   const [{ data: forms, error }, { data: profile }] = await Promise.all([
     formsQuery,

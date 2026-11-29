@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
 import { normalizeItemTypeCode } from "@/lib/jlpt-format";
-import { QuestionAssetUploader } from "@/components/admin/question-asset-uploader";
+import { QuestionAssetUploader, type EditableQuestionAsset } from "@/components/admin/question-asset-uploader";
 
 type EditableQuestionDraft = {
   id: string;
@@ -141,7 +141,21 @@ function languageValue(value: unknown) {
   return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 }
 
-export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachAssets, tagsAvailable }: { question: EditableQuestionDraft; answerKey: EditableAnswerKey; skillTags: string[]; canAttachAssets: boolean; tagsAvailable: boolean }) {
+function rationaleDraft(value: unknown) {
+  const source = recordOf(value);
+  const locales = ["en", "bn", "ja"] as const;
+  const isLocalized = locales.some((locale) => source[locale] && typeof source[locale] === "object" && !Array.isArray(source[locale]));
+  if (isLocalized) {
+    return Object.fromEntries(locales.map((locale) => [locale, Object.fromEntries(Object.entries(recordOf(source[locale])).map(([id, rationale]) => [id, languageValue(rationale)]))])) as Record<"en" | "bn" | "ja", Record<string, string>>;
+  }
+  const english = Object.fromEntries(Object.entries(source).map(([id, rationale]) => {
+    const rationaleRow = recordOf(rationale);
+    return [id, languageValue(rationaleRow.en ?? rationaleRow.bn ?? rationaleRow.ja ?? rationale)];
+  }));
+  return { en: english, bn: {}, ja: {} };
+}
+
+export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [], canAttachAssets, tagsAvailable }: { question: EditableQuestionDraft; answerKey: EditableAnswerKey; skillTags: string[]; assets?: EditableQuestionAsset[]; canAttachAssets: boolean; tagsAvailable: boolean }) {
   const router = useRouter();
   const [level, setLevel] = useState(question.level);
   const [section, setSection] = useState(question.test_section_code);
@@ -157,7 +171,7 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
   const [explanation, setExplanation] = useState({ en: languageValue(originalExplanation.en), ja: languageValue(originalExplanation.ja), bn: languageValue(originalExplanation.bn) });
   const [otherExplanation] = useState(Object.fromEntries(Object.entries(originalExplanation).filter(([key]) => !["en", "ja", "bn"].includes(key))));
   const originalRationales = recordOf(answerKey.distractor_rationales);
-  const [rationales, setRationales] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(originalRationales).map(([key, value]) => [key, languageValue(value)])));
+  const [rationales, setRationales] = useState<Record<"en" | "bn" | "ja", Record<string, string>>>(() => rationaleDraft(originalRationales));
   const [tags, setTags] = useState(skillTags.join(", "));
   const [difficulty, setDifficulty] = useState(question.difficulty_estimate?.toString() ?? "");
   const [sourceType, setSourceType] = useState(question.source_type);
@@ -238,7 +252,7 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
       p_options: optionValues,
       p_correct_option_id: correctOption,
       p_explanation: { ...otherExplanation, ...Object.fromEntries(Object.entries(explanation).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])) },
-      p_distractor_rationales: Object.fromEntries(Object.entries(rationales).filter(([id, value]) => optionIds.includes(id) && value.trim()).map(([id, value]) => [id, value.trim()])),
+      p_distractor_rationales: Object.fromEntries(Object.entries(rationales).map(([language, items]) => [language, Object.fromEntries(Object.entries(items).filter(([id, value]) => optionIds.includes(id) && value.trim()).map(([id, value]) => [id, value.trim()]))]).filter(([, items]) => Object.keys(items as Record<string, string>).length)),
       p_difficulty_estimate: difficulty ? Number(difficulty) : null,
       p_source_type: sourceType,
       p_source_reference: sourceReference.trim() || null,
@@ -268,6 +282,10 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
       setError("Save your latest edits before submitting this question for review.");
       return;
     }
+    if (sourceType === "unconfirmed_reference") {
+      setError("Confirm the source rights first. Unconfirmed material can remain a private draft but cannot enter review or an exam.");
+      return;
+    }
     if (pendingAsset) {
       setError("Finish uploading and submit the attached media for review before submitting the question.");
       return;
@@ -286,10 +304,17 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
     }
     setSubmitted(true);
     setMessage("Question submitted. A different reviewer must approve it before it can enter an exam form.");
-    router.refresh();
   }
 
   const previewOptions = options.map((option, index) => ({ ...option, id: option.id || String.fromCharCode(65 + index) }));
+
+  if (submitted) {
+    return <div className="question-draft-editor__submitted">
+      <p className="form-message form-message--success" role="status">{message}</p>
+      <p className="section-note">Refresh the status after submission to see the reviewer queue state.</p>
+      <button className="btn btn--secondary" type="button" onClick={() => router.refresh()}>Refresh status</button>
+    </div>;
+  }
 
   return (
     <form className="workflow-form question-draft-editor" onSubmit={(event) => void save(event)}>
@@ -302,7 +327,7 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
       <div className="workflow-form__row">
         <label>Question type code<input required maxLength={80} value={itemType} onChange={(event) => { setItemType(event.target.value); edit(); }} /></label>
         <label>Difficulty<select value={difficulty} onChange={(event) => { setDifficulty(event.target.value); edit(); }}><option value="">Not set</option>{[1, 2, 3, 4, 5].map((value) => <option value={value} key={value}>{value}</option>)}</select></label>
-        <label>Source type<select value={sourceType} onChange={(event) => { setSourceType(event.target.value); edit(); }}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option></select></label>
+        <label>Source type<select value={sourceType} onChange={(event) => { setSourceType(event.target.value); edit(); }}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option><option value="unconfirmed_reference">Unconfirmed reference · draft only</option></select></label>
       </div>
 
       <ContentBlocksEditor label="Question prompt" blocks={prompt} onChange={setPrompt} onEdit={edit} />
@@ -315,7 +340,13 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
           <div className="question-choice-editor__item" key={`choice-${index}`}>
             <div className="question-choice-editor__heading"><strong>Choice {index + 1}</strong><label>Choice ID<input required maxLength={80} value={option.id} onChange={(event) => updateOption(index, { id: event.target.value })} /></label><button className="text-link" type="button" aria-label={`Remove choice ${index + 1}`} disabled={options.length <= 2} onClick={() => { setOptions((current) => current.filter((_, choiceIndex) => choiceIndex !== index)); edit(); }}>Remove choice</button></div>
             <ContentBlocksEditor label={`Choice ${option.id || index + 1} content`} blocks={option.blocks} onChange={(blocks) => updateOption(index, { blocks })} onEdit={edit} />
-            <label>Why this choice is incorrect <span className="field-optional">Optional</span><textarea rows={2} maxLength={2000} value={rationales[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, [option.id]: event.target.value })); edit(); }} /></label>
+            {option.id !== correctOption ? <details className="question-authoring-form__advanced"><summary>Explain why option {option.id || index + 1} is wrong <span>Optional · English, Bangla and Japanese</span></summary>
+              <div className="workflow-form__row">
+                <label>English<textarea rows={2} maxLength={1000} value={rationales.en[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, en: { ...current.en, [option.id]: event.target.value } })); edit(); }} /></label>
+                <label>Bangla<textarea rows={2} maxLength={1000} lang="bn" value={rationales.bn[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, bn: { ...current.bn, [option.id]: event.target.value } })); edit(); }} /></label>
+                <label>Japanese<textarea rows={2} maxLength={1000} lang="ja" value={rationales.ja[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, ja: { ...current.ja, [option.id]: event.target.value } })); edit(); }} /></label>
+              </div>
+            </details> : null}
           </div>
         ))}
         <div className="question-choice-editor__actions"><label>Correct answer<select value={correctOption} onChange={(event) => { setCorrectOption(event.target.value); edit(); }}>{previewOptions.map((option) => <option key={option.id} value={option.id}>{option.id}</option>)}</select></label><button className="btn btn--secondary" type="button" disabled={options.length >= 20} onClick={() => { const nextId = String.fromCharCode(65 + options.length); setOptions((current) => [...current, { id: nextId, blocks: [newBlock("text")] }]); edit(); }}>Add answer choice</button></div>
@@ -332,7 +363,7 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, canAttachA
         <label>Rights notes<textarea rows={2} maxLength={2000} value={rightsNotes} onChange={(event) => { setRightsNotes(event.target.value); edit(); }} /></label>
       </div>
 
-      {canAttachAssets ? <QuestionAssetUploader questionId={question.id} onPendingChange={setPendingAsset} /> : <p className="workflow-note">Media can be attached from the question author’s account. This draft was authored by another staff member.</p>}
+      {canAttachAssets ? <QuestionAssetUploader questionId={question.id} assets={assets} onPendingChange={setPendingAsset} /> : <p className="workflow-note">Media can be attached from the question author’s account. This draft was authored by another staff member.</p>}
 
       <section className="question-draft-paper" aria-labelledby="question-draft-paper-title">
         <div className="question-draft-paper__heading"><div><span className="status-chip status-chip--muted">Live preview</span><h3 id="question-draft-paper-title">Exam question layout</h3></div><span>{level} · {section.replaceAll("-", " ")}</span></div>

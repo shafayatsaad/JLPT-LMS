@@ -2,25 +2,23 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowUpRight } from "lucide-react";
 import { PaperPanel, ProductPage, ProductSection } from "@/components/product-page";
-import { ReviewQueue, type ReviewQueueItem } from "@/components/admin/review-queue";
-import { QuestionAuthoringForm } from "@/components/admin/question-authoring-form";
 import { AssetReviewQueue, type AssetReviewItem } from "@/components/admin/asset-review-queue";
 import { AssetLibrary, type AssetLibraryDraftQuestion, type AssetLibraryRow } from "@/components/admin/asset-library";
 import { BlueprintAuthoringForm, BlueprintReviewQueue, type BlueprintReviewItem } from "@/components/admin/blueprint-workflow";
-import { ExamFormAssembly, ExamFormReviewQueue } from "@/components/admin/exam-form-workflow";
+import { ExamFormAssembly, ExamFormReviewQueue, ExamSetFormBuilder, type ApprovedQuestionSetChoice } from "@/components/admin/exam-form-workflow";
 import { UserRoleManager, type AdminUserRow } from "@/components/admin/user-role-manager";
-import { QuestionBatchImport } from "@/components/admin/question-batch-import";
-import { DemoSourcePacketManager, type DemoSourcePacketRow } from "@/components/admin/demo-source-packet-manager";
+import { DemoSourcePacketManager, type DemoSourcePacketRow, type SourcePacketFileRow } from "@/components/admin/demo-source-packet-manager";
 import { AnnouncementWorkflow, type AdminAnnouncement } from "@/components/admin/announcement-workflow";
 import { AdminDashboardSummary, type AdminDashboardData } from "@/components/admin/admin-dashboard-summary";
 import { PaymentSheetSyncPanel, type PaymentSheetSyncStatus } from "@/components/admin/payment-sheet-sync-panel";
 import { ManualPaymentSettingsForm, PaymentPlanManager, PaymentReviewQueue, type AdminPaymentPlan, type AdminPaymentQueueRow } from "@/components/admin/payment-admin-workflows";
 import { requireSignedInUser, requireStaffMfa } from "@/lib/auth";
 import { getPaymentSheetReadiness } from "@/lib/google-sheets";
-import { isLocalDemoEnvironment } from "@/lib/local-demo";
+import { isLocalDemoEnvironment, isLocalQaExamFormCode } from "@/lib/local-demo";
 import { AdminNavigation } from "@/components/admin/admin-navigation";
 import { ADMIN_NAVIGATION_ITEMS } from "@/lib/admin-navigation";
 import { SelectedExamPreview, type SelectedPreviewQuestion, type SelectedPreviewSection } from "@/components/admin/selected-exam-preview";
+import { getBrowserStorageUrl } from "@/lib/supabase/storage-url";
 
 export const dynamic = "force-dynamic";
 
@@ -68,6 +66,7 @@ export default async function AdminPage({ params, searchParams }: {
   const auditActor = typeof query.actor === "string" && /^[0-9a-f-]{36}$/i.test(query.actor) ? query.actor : "";
   const auditFrom = isoDateOrEmpty(query.from);
   const auditTo = isoDateOrEmpty(query.to);
+  const showQaFixtures = query.show_qa === "1";
   const { supabase, user } = await requireSignedInUser(route, { context: "staff" });
 
   if (!supabase || !user) {
@@ -127,7 +126,7 @@ export default async function AdminPage({ params, searchParams }: {
         ...row,
         file_size_bytes: row.file_size_bytes === null ? null : Number(row.file_size_bytes),
         duration_seconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
-        preview_url: preview?.signedUrl ?? null,
+        preview_url: getBrowserStorageUrl(preview?.signedUrl),
         questions: linkedQuestions.flatMap((link) => {
           const question = questionsById.get(link.question_id);
           return question ? [{ id: question.id, level: question.level, section: question.test_section_code, status: question.status, authored_by: question.authored_by, purpose: link.purpose }] : [];
@@ -136,34 +135,52 @@ export default async function AdminPage({ params, searchParams }: {
       };
     }));
     const sourceResult = await supabase.from("demo_source_packets")
-      .select("id,title,level,release_label,source_kind,pdf_path,pdf_file_name,pdf_bytes,audio_path,audio_file_name,audio_bytes,rights_status,rights_notes,uploaded_by,created_at")
+      .select("id,title,level,release_label,source_kind,section_code,pdf_path,pdf_file_name,pdf_bytes,audio_path,audio_file_name,audio_bytes,rights_status,rights_notes,uploaded_by,created_at")
       .is("archived_at", null)
       .order("created_at", { ascending: false })
       .limit(100);
+    const sourcePacketRows = sourceResult.data ?? [];
+    const packetFileResult = sourcePacketRows.length ? await supabase.from("demo_source_packet_files")
+      .select("id,source_packet_id,storage_path,file_name,media_type,file_size_bytes,document_role,section_code")
+      .in("source_packet_id", sourcePacketRows.map((row) => row.id))
+      .is("archived_at", null)
+      .order("created_at", { ascending: false }) : { data: [], error: null };
+    const filesByPacket = new Map<string, SourcePacketFileRow[]>();
+    for (const row of packetFileResult.data ?? []) {
+      const rows = filesByPacket.get(row.source_packet_id) ?? [];
+      rows.push({ ...row, file_size_bytes: Number(row.file_size_bytes), file_url: null });
+      filesByPacket.set(row.source_packet_id, rows);
+    }
     const sourcePackets: DemoSourcePacketRow[] = await Promise.all((sourceResult.data ?? []).map(async (row) => {
-      const [{ data: pdfData }, audioResult] = await Promise.all([
-        supabase.storage.from("jlpt-demo-source-materials").createSignedUrl(row.pdf_path, 3600),
-        row.audio_path ? supabase.storage.from("jlpt-demo-source-materials").createSignedUrl(row.audio_path, 3600) : Promise.resolve({ data: null }),
-      ]);
-      return { ...row, pdf_bytes: Number(row.pdf_bytes), audio_bytes: row.audio_bytes === null ? null : Number(row.audio_bytes), pdf_url: pdfData?.signedUrl ?? null, audio_url: audioResult.data?.signedUrl ?? null };
+      const fileRows = filesByPacket.get(row.id) ?? [];
+      const paths = fileRows.map((file) => packetFileResult.data?.find((candidate) => candidate.id === file.id)?.storage_path ?? "").filter(Boolean);
+      const signed = paths.length ? await supabase.storage.from("jlpt-demo-source-materials").createSignedUrls(paths, 3600) : { data: [] };
+      const signedByPath = new Map((signed.data ?? []).map((entry) => [entry.path, getBrowserStorageUrl(entry.signedUrl)]));
+      const files = fileRows.map((file) => ({
+        ...file,
+        file_url: signedByPath.get(packetFileResult.data?.find((candidate) => candidate.id === file.id)?.storage_path ?? "") ?? null,
+      }));
+      const pdfUrl = files.find((file) => file.file_name === row.pdf_file_name && file.media_type === "application/pdf")?.file_url ?? null;
+      const audioUrl = files.find((file) => file.file_name === row.audio_file_name && file.media_type.startsWith("audio/"))?.file_url ?? null;
+      return { ...row, pdf_bytes: Number(row.pdf_bytes), audio_bytes: row.audio_bytes === null ? null : Number(row.audio_bytes), pdf_url: pdfUrl, audio_url: audioUrl, files };
     }));
     let draftQuestionQuery = supabase.from("questions").select("id,level,test_section_code").eq("status", "draft").order("created_at", { ascending: false }).limit(200);
     if (!isAdmin) draftQuestionQuery = draftQuestionQuery.eq("authored_by", user.id);
     const draftQuestionResult = roles.includes("content_editor") || isAdmin ? await draftQuestionQuery : { data: [], error: null };
     const draftQuestions = (draftQuestionResult.data ?? []).map((question) => ({ id: question.id, level: question.level, section: question.test_section_code })) as AssetLibraryDraftQuestion[];
     const reviewResult = roles.includes("reviewer") || isAdmin ? await supabase.rpc("get_content_asset_review_queue") : { data: [], error: null };
-    const errorMessage = assetResult.error?.message ?? questionLinks.error?.message ?? questionResult.error?.message ?? formItemsResult.error?.message ?? formsResult.error?.message ?? sourceResult.error?.message ?? draftQuestionResult.error?.message ?? reviewResult.error?.message ?? "";
+    const errorMessage = assetResult.error?.message ?? questionLinks.error?.message ?? questionResult.error?.message ?? formItemsResult.error?.message ?? formsResult.error?.message ?? sourceResult.error?.message ?? packetFileResult.error?.message ?? draftQuestionResult.error?.message ?? reviewResult.error?.message ?? "";
     const assetPageQuery = new URLSearchParams({ asset_status: assetStatus, asset_type: assetType });
     const assetPageCount = Math.max(1, Math.ceil((assetResult.count ?? 0) / 50));
     return <ProductPage eyebrow={`Staff workspace · ${roles.join(" / ")}`} title="Files & media" description="Browse private question images/audio and supplied source papers together. Preview links are short-lived and files remain private." className="product-page--admin" navigation={<AdminNavigation activePath={route} roles={roles} />}>
       <ProductSection title="Question media" className="product-section--tint"><PaperPanel className="data-panel">
         {errorMessage ? <p className="inline-notice">Some files or links could not be loaded. Check the latest media library migration and your staff role. {errorMessage}</p> : null}
         <form className="admin-export-form question-bank-filters" method="get"><div className="admin-export-form__fields"><label>Review status<select name="asset_status" defaultValue={assetStatus}><option value="">All statuses</option>{["draft", "needs_review", "approved", "eligible_for_exam", "rejected", "retired"].map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}</select></label><label>File type<select name="asset_type" defaultValue={assetType}><option value="">All media</option><option value="image">Images</option><option value="audio">Audio</option></select></label><input type="hidden" name="page" value="1" /></div><div className="question-bank-filters__actions"><button className="btn btn--secondary" type="submit">Filter files</button><Link className="text-link" href="/admin/assets">Clear filters</Link><span className="section-note">{assetResult.count ?? "—"} registered media files</span></div></form>
-        <AssetLibrary rows={assetRows} userId={user.id} isAdmin={isAdmin} canManage={roles.includes("content_editor") || isAdmin} draftQuestions={draftQuestions} />
+        <AssetLibrary rows={assetRows} userId={user.id} isAdmin={isAdmin} canManage={roles.includes("content_editor") || isAdmin} canReview={roles.includes("reviewer") || isAdmin} draftQuestions={draftQuestions} />
         {assetPageCount > 1 ? <nav className="question-bank-pagination" aria-label="Media pages"><span>Page {page} of {assetPageCount}</span><div>{page > 1 ? <Link className="btn btn--secondary" href={`/admin/assets?${assetPageQuery}&page=${page - 1}`}>Previous</Link> : null}{page < assetPageCount ? <Link className="btn btn--secondary" href={`/admin/assets?${assetPageQuery}&page=${page + 1}`}>Next</Link> : null}</div></nav> : null}
       </PaperPanel></ProductSection>
       <ProductSection title="Original papers and source audio"><PaperPanel className="data-panel">
-        {sourceResult.error ? <p className="inline-notice">Source files could not be loaded: {sourceResult.error.message}</p> : <DemoSourcePacketManager packets={sourcePackets} canUpload={roles.includes("content_editor") || isAdmin} canArchive={isAdmin} userId={user.id} />}
+        {sourceResult.error ? <p className="inline-notice">Source files could not be loaded: {sourceResult.error.message}</p> : <DemoSourcePacketManager packets={sourcePackets} canUpload={roles.includes("content_editor") || isAdmin} canManage={roles.includes("content_editor") || isAdmin} canArchive={isAdmin} userId={user.id} />}
         <p className="section-note">Source originals remain private references. PDFs are not converted into question content automatically and must be reviewed by a person.</p>
       </PaperPanel></ProductSection>
       {roles.includes("reviewer") || isAdmin ? <ProductSection title="Assets awaiting review"><PaperPanel className="data-panel"><AssetReviewQueue rows={(reviewResult.data ?? []) as unknown as AssetReviewItem[]} /></PaperPanel></ProductSection> : null}
@@ -184,29 +201,25 @@ export default async function AdminPage({ params, searchParams }: {
     ]);
     const contentError = [...questionCounts, ...assetCounts].find((item) => item.error)?.error?.message;
     const canEditContent = roles.includes("content_editor") || isAdmin;
-    const canReviewContent = roles.includes("reviewer") || isAdmin;
     return <ProductPage eyebrow={`Staff workspace · ${roles.join(" / ")}`} title="Content workspace" description="Track original question revisions from draft through review and exam eligibility. Imports create drafts; they never publish content." className="product-page--admin" navigation={<AdminNavigation activePath={route} roles={roles} />}>
       <ProductSection title="Question pipeline" className="product-section--tint">
         <PaperPanel className="data-panel">
           {contentError ? <p className="inline-notice">Question or asset counts could not be loaded. Check the content workflow migrations and current staff role.</p> : null}
-          <div className="table-scroll"><table><thead><tr><th>Question status</th><th>Count</th><th>Open</th></tr></thead><tbody>{questionCounts.map(({ status, count }) => <tr key={status}><th scope="row">{status.replaceAll("_", " ")}</th><td>{count ?? "—"}</td><td><Link className="text-link" href={`/admin/questions?status=${status}`}>View questions <ArrowUpRight size={14} aria-hidden="true" /></Link></td></tr>)}</tbody></table></div>
-          <div className="product-cta-row"><Link className="btn btn--primary" href="/admin/questions">Open Question Bank</Link>{canEditContent ? <Link className="btn btn--secondary" href="/admin/questions/new#manual-question">Add a question</Link> : null}{canReviewContent ? <Link className="btn btn--secondary" href="/admin/reviews">Review pending questions</Link> : null}</div>
-          <p className="data-footnote">Question revisions and audit events preserve the review trail. There is no separate content-history page. Folder imports validate before confirmation and write drafts immediately; no background import-job queue is configured.</p>
+          <div className="table-scroll"><table><thead><tr><th>Question status</th><th>Count</th><th>Open</th></tr></thead><tbody>{questionCounts.map(({ status, count }) => <tr key={status}><th scope="row">{status.replaceAll("_", " ")}</th><td>{count ?? "—"}</td><td><Link className="text-link" href={`/admin/questions?status=${status}&legacy=1`}>View questions <ArrowUpRight size={14} aria-hidden="true" /></Link></td></tr>)}</tbody></table></div>
+          <div className="product-cta-row"><Link className="btn btn--primary" href="/admin/questions">Open Question Sets</Link>{canEditContent ? <Link className="btn btn--secondary" href="/admin/questions/new">Upload a set</Link> : null}</div>
+          <p className="data-footnote">Open a set to inspect its sections, review question media and listening recordings, and record each review decision in context.</p>
         </PaperPanel>
       </ProductSection>
-      <ProductSection title="Media and source rights">
-        <div className="account-destination-list">
-          <PaperPanel className="data-panel"><h3>Media library</h3><p>Inspect image and audio assets submitted for independent review.</p>{assetCounts.some((item) => item.error) ? <p className="inline-notice">Media counts are unavailable.</p> : <ul className="record-list">{assetCounts.map(({ status, count }) => <li key={status}><span>{status.replaceAll("_", " ")}</span><strong>{count ?? "—"}</strong></li>)}</ul>}<Link className="text-link" href="/admin/assets">Open media review <ArrowUpRight size={14} aria-hidden="true" /></Link></PaperPanel>
-          <PaperPanel className="data-panel"><h3>Source library</h3><p>Keep supplied papers and audio separate from original or licensed question content.</p><Link className="text-link" href="/admin/sources">Open source library <ArrowUpRight size={14} aria-hidden="true" /></Link></PaperPanel>
-        </div>
+      <ProductSection title="Source materials">
+        <PaperPanel className="data-panel"><h3>Source library</h3><p>Keep supplied papers and audio separate from original or licensed question content.</p><Link className="text-link" href="/admin/sources">Open source library <ArrowUpRight size={14} aria-hidden="true" /></Link></PaperPanel>
       </ProductSection>
     </ProductPage>;
   }
 
   if (route === "/admin/exam-preview") {
     const requestedFormId = Array.isArray(query.form) ? query.form[0] : query.form ?? "";
-    const formListResult = await supabase.from("exam_forms").select("id,form_code,level,version,status,manifest,blueprint_id,is_frozen").order("created_at", { ascending: false }).limit(100);
-    const availableForms = formListResult.data ?? [];
+    const formListResult = await supabase.from("exam_forms").select("id,form_code,level,version,status,manifest,blueprint_id,is_frozen").order("created_at", { ascending: false }).limit(200);
+    const availableForms = (formListResult.data ?? []).filter((form) => !isLocalDemoEnvironment() || showQaFixtures || !isLocalQaExamFormCode(form.form_code));
     const selectedForm = availableForms.find((form) => form.id === requestedFormId) ?? null;
     let previewQuestions: SelectedPreviewQuestion[] = [];
     let previewSections: SelectedPreviewSection[] = [];
@@ -222,16 +235,18 @@ export default async function AdminPage({ params, searchParams }: {
       const groupIds = [...new Set(questionRows.flatMap((question) => question.stimulus_group_id ? [question.stimulus_group_id] : []))];
       const groupResult = groupIds.length ? await supabase.from("passage_groups").select("id,content").in("id", groupIds) : { data: [], error: null };
       const questionAssetRows = selectedQuestionIds.length ? await supabase.from("question_assets").select("question_id,asset_id,purpose").in("question_id", selectedQuestionIds) : { data: [], error: null };
-      const assetIdsForPreview = [...new Set((questionAssetRows.data ?? []).map((asset) => asset.asset_id))];
-      const assetResult = assetIdsForPreview.length ? await supabase.from("content_assets").select("id,storage_path,media_type,file_name,status").in("id", assetIdsForPreview) : { data: [], error: null };
+      const sectionAudioResult = await supabase.from("exam_form_section_audio").select("section_code,asset_id,cue_map,recovery_policy").eq("exam_form_id", selectedForm.id);
+      const audioAssetIds = (sectionAudioResult.data ?? []).map((row) => row.asset_id);
+      const assetIdsForPreview = [...new Set([...((questionAssetRows.data ?? []).map((asset) => asset.asset_id)), ...audioAssetIds])];
+      const assetResult = assetIdsForPreview.length ? await supabase.from("content_assets").select("id,storage_path,media_type,file_name,status,duration_seconds").in("id", assetIdsForPreview) : { data: [], error: null };
       const slotResult = await supabase.from("blueprint_slots").select("slot_order,test_section_code,section_duration_seconds").eq("blueprint_id", selectedForm.blueprint_id).order("slot_order");
-      previewError ||= itemResult.error?.message ?? questionResult.error?.message ?? groupResult.error?.message ?? questionAssetRows.error?.message ?? assetResult.error?.message ?? slotResult.error?.message ?? "";
+      previewError ||= itemResult.error?.message ?? questionResult.error?.message ?? groupResult.error?.message ?? questionAssetRows.error?.message ?? sectionAudioResult.error?.message ?? assetResult.error?.message ?? slotResult.error?.message ?? "";
       const questionsById = new Map(questionRows.map((question) => [question.id, question]));
       const groupsById = new Map((groupResult.data ?? []).map((group) => [group.id, group.content]));
       const assetsById = new Map((assetResult.data ?? []).map((asset) => [asset.id, asset]));
       const mediaUrls = await Promise.all((assetResult.data ?? []).map(async (asset) => {
         const { data: signed } = await supabase.storage.from("jlpt-question-assets").createSignedUrl(asset.storage_path, 1800);
-        return [asset.id, signed?.signedUrl ?? null] as const;
+        return [asset.id, getBrowserStorageUrl(signed?.signedUrl)] as const;
       }));
       const mediaUrlById = new Map(mediaUrls);
       previewQuestions = itemRows.flatMap((item) => {
@@ -239,6 +254,7 @@ export default async function AdminPage({ params, searchParams }: {
         if (!question) return [];
         return [{
           id: question.id,
+          form_item_id: item.id,
           position: item.position,
           section_code: question.test_section_code,
           item_type_code: question.item_type_code,
@@ -252,6 +268,18 @@ export default async function AdminPage({ params, searchParams }: {
           }),
         } as SelectedPreviewQuestion];
       });
+      const sectionAudioByCode = new Map((sectionAudioResult.data ?? []).flatMap((row) => {
+        const asset = assetsById.get(row.asset_id);
+        if (!asset) return [];
+        return [[row.section_code, {
+          file_name: asset.file_name,
+          media_type: asset.media_type,
+          duration_seconds: asset.duration_seconds,
+          url: mediaUrlById.get(asset.id) ?? null,
+          cue_map: Array.isArray(row.cue_map) ? row.cue_map : [],
+          recovery_policy: row.recovery_policy as "no_replay" | "one_recovery",
+        }] as const];
+      }));
       const durationBySection = new Map<string, { order: number; duration: number }>();
       for (const slot of slotResult.data ?? []) {
         const current = durationBySection.get(slot.test_section_code);
@@ -261,6 +289,7 @@ export default async function AdminPage({ params, searchParams }: {
         code,
         duration_seconds: details.duration,
         question_count: previewQuestions.filter((question) => question.section_code === code).length,
+        section_audio: sectionAudioByCode.get(code) ?? null,
       }));
     }
     const manifest = selectedForm?.manifest && typeof selectedForm.manifest === "object" ? selectedForm.manifest as Record<string, unknown> : {};
@@ -268,7 +297,7 @@ export default async function AdminPage({ params, searchParams }: {
     const directions = Array.isArray(rawDirections) ? rawDirections.filter((value): value is string => typeof value === "string") : typeof rawDirections === "string" ? rawDirections.split(/\r?\n/).filter(Boolean) : [];
     return <ProductPage eyebrow="Staff workspace · exam manager" title="Student exam preview" description="Select any saved form to inspect its actual candidate page, paper sections, approved media and separate answer sheet." className="product-page--admin" navigation={<AdminNavigation activePath={route} roles={roles} />}>
       <ProductSection title="Choose an exam form"><PaperPanel className="data-panel">
-        <form className="admin-export-form question-bank-filters" method="get" action="/admin/exam-preview"><div className="admin-export-form__fields"><label>Saved exam form<select name="form" defaultValue={selectedForm?.id ?? ""}><option value="">Choose a form</option>{availableForms.map((form) => <option value={form.id} key={form.id}>{form.form_code} · {form.level} v{form.version} · {form.status}{form.is_frozen ? " · frozen" : ""}</option>)}</select></label></div><button className="btn btn--primary" type="submit" disabled={!availableForms.length}>Preview selected form</button></form>
+        <form className="admin-export-form question-bank-filters" method="get" action="/admin/exam-preview"><div className="admin-export-form__fields"><label>Saved exam form<select name="form" defaultValue={selectedForm?.id ?? ""}><option value="">Choose a form</option>{availableForms.map((form) => <option value={form.id} key={form.id}>{form.form_code} · {form.level} v{form.version} · {form.status}{form.is_frozen ? " · frozen" : ""}</option>)}</select></label>{isLocalDemoEnvironment() ? <input type="hidden" name="show_qa" value={showQaFixtures ? "1" : "0"} /> : null}</div><button className="btn btn--primary" type="submit" disabled={!availableForms.length}>Preview selected form</button>{isLocalDemoEnvironment() ? <Link className="text-link" href={`/admin/exam-preview${showQaFixtures ? "" : "?show_qa=1"}`}>{showQaFixtures ? "Hide QA fixtures" : "Show QA fixtures"}</Link> : null}</form>
         {formListResult.error ? <p className="inline-notice">Exam forms could not be loaded: {formListResult.error.message}</p> : !availableForms.length ? <div className="empty-state"><p>No saved exam forms are available to preview yet.</p><Link className="text-link" href="/admin/exam-forms">Create or assemble a form</Link></div> : !selectedForm ? <p className="section-note">Choose a form to see the exact question revisions connected to it.</p> : previewError ? <p className="inline-notice">The selected form preview is incomplete: {previewError}</p> : <SelectedExamPreview formCode={selectedForm.form_code} level={selectedForm.level} version={selectedForm.version} status={selectedForm.status} title={`${selectedForm.level} Mock Examination`} directions={directions} sections={previewSections} questions={previewQuestions} />}
       </PaperPanel></ProductSection>
     </ProductPage>;
@@ -307,6 +336,7 @@ export default async function AdminPage({ params, searchParams }: {
   let columns: [string, string][] = [];
   let dataError = "";
   let blueprintReviewRows: BlueprintReviewItem[] = [];
+  let questionSetChoices: ApprovedQuestionSetChoice[] = [];
   let examFormRows: { id: string; form_code: string; level: string; version: number; status: string; access_tier: string; is_frozen: boolean; published_at: string | null; created_by: string; item_count: number }[] = [];
   let adminUserRows: AdminUserRow[] = [];
   let announcementRows: AdminAnnouncement[] = [];
@@ -345,14 +375,12 @@ export default async function AdminPage({ params, searchParams }: {
       };
     }
     sectionDescription = `Operational counts and quick links for your staff roles: ${roles.join(", ")}. Restricted account, payment, review and support totals are returned only to their authorized roles.`;
-  } else if (route === "/admin/content" || route === "/admin/questions/new") {
+  } else if (route === "/admin/content") {
     const result = await supabase.from("questions").select("id,level,test_section_code,item_type_code,status,created_at").order("created_at", { ascending: false }).limit(30);
     rows = (result.data ?? []) as Record<string, unknown>[];
     dataError = result.error?.message ?? "";
     columns = [["Level", "level"], ["Section", "test_section_code"], ["Type", "item_type_code"], ["Status", "status"], ["Created", "created_at"]];
-    sectionDescription = route.endsWith("/new")
-      ? "Manual authoring workspace. Original questions use immutable revisions and require review before publication."
-      : "Question records across the current authoring and review stages.";
+    sectionDescription = "Question records across the current authoring and review stages.";
   } else if (route === "/admin/reviews") {
     const result = await supabase.rpc("get_question_review_queue");
     rows = (result.data ?? []) as Record<string, unknown>[];
@@ -364,7 +392,7 @@ export default async function AdminPage({ params, searchParams }: {
     rows = (result.data ?? []) as Record<string, unknown>[];
     dataError = result.error?.message ?? "";
     columns = [["Media", "media_type"], ["Status", "status"], ["Duration", "duration_seconds"], ["Created", "created_at"]];
-    sectionDescription = "Private audio and image assets can be uploaded from an authored draft. Reviewers can inspect and approve the queued file before a frozen form may use it.";
+    sectionDescription = "Review question media and complete listening recordings in one queue. Files stay private until independently approved.";
   } else if (route === "/admin/blueprints") {
     const result = await supabase.from("exam_blueprints").select("id,level,version,status,created_at").order("created_at", { ascending: false }).limit(50);
     rows = (result.data ?? []) as Record<string, unknown>[];
@@ -377,18 +405,27 @@ export default async function AdminPage({ params, searchParams }: {
     }
     sectionDescription = "Build editable structural drafts, submit them for independent review, and keep each approved revision immutable.";
   } else if (route === "/admin/exam-forms") {
-    const result = await supabase.from("exam_forms").select("id,level,form_code,version,status,is_frozen,access_tier,published_at,created_by").order("created_at", { ascending: false }).limit(50);
-    rows = (result.data ?? []) as Record<string, unknown>[];
+    const localDemo = isLocalDemoEnvironment();
+    const result = await supabase.from("exam_forms").select("id,level,form_code,version,status,is_frozen,access_tier,published_at,created_by").order("created_at", { ascending: false }).limit(localDemo ? 500 : 100);
+    const visibleForms = (result.data ?? []).filter((form) => !localDemo || showQaFixtures || !isLocalQaExamFormCode(form.form_code));
+    rows = visibleForms as Record<string, unknown>[];
     dataError = result.error?.message ?? "";
-    if (result.data?.length) {
-      const itemResult = await supabase.from("exam_form_items").select("exam_form_id").in("exam_form_id", result.data.map((form) => form.id));
+    if (isAdmin) {
+      const choicesResult = await supabase.rpc("get_approved_question_sets_for_exam_assembly");
+      questionSetChoices = (choicesResult.data ?? []) as ApprovedQuestionSetChoice[];
+      dataError ||= choicesResult.error?.message ?? "";
+    }
+    if (visibleForms.length) {
+      const itemResult = await supabase.from("exam_form_items").select("exam_form_id").in("exam_form_id", visibleForms.map((form) => form.id));
       dataError ||= itemResult.error?.message ?? "";
       const itemCounts = new Map<string, number>();
       for (const formItem of itemResult.data ?? []) itemCounts.set(formItem.exam_form_id, (itemCounts.get(formItem.exam_form_id) ?? 0) + 1);
-      examFormRows = result.data.map((form) => ({ ...form, item_count: itemCounts.get(form.id) ?? 0 }));
+      examFormRows = visibleForms.map((form) => ({ ...form, item_count: itemCounts.get(form.id) ?? 0 }));
     }
     columns = [["Form", "form_code"], ["Level", "level"], ["Version", "version"], ["Access", "access_tier"], ["Status", "status"], ["Frozen", "is_frozen"], ["Published", "published_at"]];
-    sectionDescription = "Assemble a form against an approved blueprint, select approved questions to the exact quota, then use independent validation and frozen publication.";
+    sectionDescription = isAdmin
+      ? "Build a mock directly from one approved question set. The form keeps the uploaded question order and applies the standard section timing."
+      : "Assemble a form against an approved blueprint, select approved questions to the exact quota, then validate and publish it.";
   } else if (route === "/admin/payments") {
     const result = await supabase.rpc("get_admin_payment_review_queue", { p_status: null, p_from_date: null, p_to_date: null, p_search: null });
     paymentQueueRows = (result.data ?? []) as AdminPaymentQueueRow[];
@@ -464,9 +501,6 @@ export default async function AdminPage({ params, searchParams }: {
 
   return (
     <ProductPage eyebrow={`Staff workspace · ${roles.join(" / ")}`} title={sectionTitle} description={sectionDescription} className="product-page--admin" navigation={<AdminNavigation activePath={route} roles={roles} />}>
-      {route === "/admin/questions/new" ? <ProductSection title="Draft authoring reference" className="product-section--tint"><PaperPanel className="statement-panel"><p>Manual authoring and folder-based JSON import both create drafts with separate answer keys and provenance records. The downloadable original N5 example is a reference item, not approved exam content.</p><div className="product-cta-row"><a className="btn btn--secondary" href="/templates/jlpt-question-authoring-demo.json" download="manifest.json">Download manifest example</a><Link className="text-link" href="/admin/content">View question inventory <ArrowUpRight size={15} aria-hidden="true" /></Link></div><p className="section-note">Place the downloaded <code>manifest.json</code> beside the referenced media files, then select its containing folder in the importer below.</p></PaperPanel></ProductSection> : null}
-      {route === "/admin/questions/new" ? <ProductSection title="Import question drafts"><PaperPanel className="data-panel"><QuestionBatchImport /></PaperPanel></ProductSection> : null}
-      {route === "/admin/questions/new" ? <ProductSection title="Create a question draft"><PaperPanel className="data-panel"><QuestionAuthoringForm /></PaperPanel></ProductSection> : null}
       {!(["/admin/payments", "/admin/plans", "/admin/settings/payments"].includes(route)) ? <ProductSection title={route === "/admin" ? "Workspace summary" : sectionTitle}>
         <PaperPanel className="data-panel">
           <p className="section-note">{dataError ? "The data service rejected this request. Check the local schema and staff permissions." : sectionDescription}</p>
@@ -489,18 +523,20 @@ export default async function AdminPage({ params, searchParams }: {
             {isAdmin ? <label className="admin-export-form__sensitive"><input type="checkbox" name="unmask" value="1" /> Include unmasked sender numbers (admin only)</label> : null}
             <p className="section-note">Reports include contact and payment details. Sender numbers stay masked unless an administrator explicitly selects the option above. Google Sheets sync is not configured.</p>
             <button className="btn btn--primary" type="submit">Download report</button>
-          </form> : route === "/admin/reviews" ? <ReviewQueue rows={rows as unknown as ReviewQueueItem[]} /> : route === "/admin/assets" && (roles.includes("reviewer") || isAdmin) ? <AssetReviewQueue rows={rows as unknown as AssetReviewItem[]} /> : route === "/admin/users" || route === "/admin/announcements" || route === "/admin/blueprints" || route === "/admin/exam-forms" || route === "/admin/payments" || route === "/admin/plans" || route === "/admin/settings/payments" ? null : <TableView rows={rows} columns={columns} />}
+          </form> : route === "/admin/assets" && (roles.includes("reviewer") || isAdmin) ? <AssetReviewQueue rows={rows as unknown as AssetReviewItem[]} /> : route === "/admin/users" || route === "/admin/announcements" || route === "/admin/blueprints" || route === "/admin/exam-forms" || route === "/admin/payments" || route === "/admin/plans" || route === "/admin/settings/payments" ? null : <TableView rows={rows} columns={columns} />}
           <p className="data-footnote">These screens use the signed-in user session. Staff, content and exam changes are checked by database roles and recorded in the audit log.</p>
         </PaperPanel>
       </ProductSection> : null}
       {route === "/admin/blueprints" ? <>
         {roles.includes("content_editor") || isAdmin ? <ProductSection title="Create a blueprint draft"><PaperPanel className="data-panel"><div id="create-blueprint"><BlueprintAuthoringForm /></div></PaperPanel></ProductSection> : null}
-        {roles.includes("reviewer") || isAdmin ? <ProductSection title="Blueprint review queue"><PaperPanel className="data-panel"><BlueprintReviewQueue rows={blueprintReviewRows} /></PaperPanel></ProductSection> : null}
+        {roles.includes("reviewer") || isAdmin ? <ProductSection title="Blueprint review queue"><PaperPanel className="data-panel"><BlueprintReviewQueue rows={blueprintReviewRows} currentUserId={user.id} isAdmin={isAdmin} /></PaperPanel></ProductSection> : null}
         <ProductSection title="Blueprint inventory"><PaperPanel className="data-panel"><TableView rows={rows} columns={columns} /></PaperPanel></ProductSection>
       </> : null}
       {route === "/admin/exam-forms" ? <>
-        <ProductSection title="Assemble a form"><PaperPanel className="data-panel"><ExamFormAssembly enabled={roles.includes("content_editor") || isAdmin} allowFree={isAdmin} /></PaperPanel></ProductSection>
-        <ProductSection title="Validation and publication queue"><PaperPanel className="data-panel"><ExamFormReviewQueue rows={examFormRows} currentUserId={user.id} /></PaperPanel></ProductSection>
+        {isLocalDemoEnvironment() ? <div className="wrap admin-fixture-controls"><div className="question-bank-actions"><p>Local smoke-test and demo forms are hidden from normal lists.</p><Link className="text-link" href={`/admin/exam-forms${showQaFixtures ? "" : "?show_qa=1"}`}>{showQaFixtures ? "Hide test forms" : "Show test forms"}</Link></div></div> : null}
+        {isAdmin ? <ProductSection title="Build from an approved question set"><PaperPanel className="data-panel"><ExamSetFormBuilder choices={questionSetChoices} allowFree={isAdmin} /></PaperPanel></ProductSection> : null}
+        {!isAdmin && (roles.includes("content_editor") || isAdmin) ? <ProductSection title="Assemble from a blueprint"><PaperPanel className="data-panel"><ExamFormAssembly enabled={roles.includes("content_editor") || isAdmin} allowFree={isAdmin} /></PaperPanel></ProductSection> : null}
+        <ProductSection title="Validation and publication queue"><PaperPanel className="data-panel"><ExamFormReviewQueue rows={examFormRows} currentUserId={user.id} isAdmin={isAdmin} /></PaperPanel></ProductSection>
       </> : null}
       {route === "/admin/users" ? <ProductSection title="Account and staff roles"><PaperPanel className="data-panel"><UserRoleManager rows={adminUserRows} /></PaperPanel></ProductSection> : null}
       {route === "/admin/announcements" ? <ProductSection title="Announcement drafts and publishing"><PaperPanel className="data-panel">{dataError ? <p className="inline-notice">Announcement tools are unavailable. Confirm migration 019 and the admin role are active.</p> : <AnnouncementWorkflow announcements={announcementRows} />}</PaperPanel></ProductSection> : null}

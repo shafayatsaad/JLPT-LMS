@@ -1,13 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Check, Clock3, Flag, Headphones, Play, Send, WifiOff } from "lucide-react";
+import { ArrowRight, Clock3, Flag, Headphones, Maximize2, Play, Send, WifiOff } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useLocale } from "@/components/i18n/locale-provider";
-import { LanguageSwitch } from "@/components/i18n/language-switch";
-import { SignOutButton } from "@/components/sign-out-button";
+import { ContinuousAudioPlayer, type ListeningCue, type ListeningStatus } from "@/components/exam/continuous-audio-player";
 import type { MessageKey } from "@/lib/i18n";
 
 type ExamOption = { id: string; content?: unknown; text?: unknown };
@@ -43,6 +41,10 @@ export type ExamAttemptPayload = {
     preparation_required: boolean;
     preparation_started_at: string | null;
     preparation_deadline_at: string | null;
+    break_started_at?: string | null;
+    break_deadline_at?: string | null;
+    break_from_section_order?: number | null;
+    break_extended_at?: string | null;
     candidate_name: string | null;
     candidate_number: string | null;
   };
@@ -55,6 +57,22 @@ export type ExamAttemptPayload = {
   sections: AttemptSection[];
   questions: ExamQuestion[];
   assets: Array<{ question_id: string; purpose: string; media_type: string; storage_path: string; duration_seconds: number | null; play_count: number; recovery_used: boolean; playback_completed_at: string | null }>;
+  section_audio: Record<string, {
+    asset_id: string;
+    storage_path: string;
+    media_type: string;
+    file_name: string | null;
+    duration_seconds: number | null;
+    cue_map: ListeningCue[];
+    recovery_policy: "no_replay" | "one_recovery";
+    playback_status: ListeningStatus;
+    recovery_count: number;
+    playback_position_ms: number;
+    playback_completed_at: string | null;
+    recovery_pause_started_at: string | null;
+    recovery_pause_granted_seconds: number;
+    recovery_pause_used_seconds: number;
+  }>;
 };
 
 function ListeningAudioPlayer({ asset, src, attemptId, t }: {
@@ -129,15 +147,15 @@ function ListeningAudioPlayer({ asset, src, attemptId, t }: {
 function ExamAnswerSheet({ questions, t, onSelect, disabled }: {
   questions: ExamQuestion[];
   t: (key: MessageKey, values?: Record<string, string | number>) => string;
-  onSelect: (question: ExamQuestion, optionId: string, index: number) => void;
+  onSelect: (question: ExamQuestion, optionId: string) => void;
   disabled: boolean;
 }) {
   return <aside className="exam-answer-sheet" aria-label={t("exam.answerSheet")}>
     <p>{t("exam.answerSheet")}</p>
-    <div className="exam-answer-sheet__rows">{questions.map((question, index) => <div className="exam-answer-sheet__row" key={question.form_item_id}>
+    <div className="exam-answer-sheet__rows">{questions.map((question) => <div className="exam-answer-sheet__row" key={question.form_item_id}>
       <span className="exam-answer-sheet__number">{String(question.position).padStart(2, "0")}</span>
       <div className="exam-answer-sheet__bubbles" role="group" aria-label={t("exam.question", { number: question.position })}>
-        {question.options.map((option) => <button className={question.selected_option_id === option.id ? "is-selected" : ""} type="button" key={option.id} disabled={disabled} aria-pressed={question.selected_option_id === option.id} aria-label={`${t("exam.question", { number: question.position })} · ${t("exam.selectAnswerOption", { option: option.id })}`} onClick={() => onSelect(question, option.id, index)}><span>{option.id}</span></button>)}
+        {question.options.map((option) => <button className={question.selected_option_id === option.id ? "is-selected" : ""} type="button" key={option.id} disabled={disabled} aria-pressed={question.selected_option_id === option.id} aria-label={`${t("exam.question", { number: question.position })} · ${t("exam.selectAnswerOption", { option: option.id })}`} onClick={() => onSelect(question, option.id)}><span>{option.id}</span></button>)}
       </div>
       {question.is_flagged ? <Flag size={13} aria-label={t("exam.flagged")} /> : null}
     </div>)}</div>
@@ -221,31 +239,43 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
   const { t } = useLocale();
   const router = useRouter();
   const [payload, setPayload] = useState(initialPayload);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [remaining, setRemaining] = useState(() => secondsUntil(initialPayload.active_section?.deadline_at));
+  const [remaining, setRemaining] = useState(() => secondsUntil(initialPayload.active_section?.deadline_at ?? initialPayload.attempt.break_deadline_at ?? null));
   const [saveState, setSaveState] = useState<"saved" | "saving" | "notSaved">("saved");
   const [error, setError] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
-  const [exitAction, setExitAction] = useState<"dashboard" | "signOut">("dashboard");
+  const [confirmFinishSection, setConfirmFinishSection] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   const [online, setOnline] = useState(true);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [mediaError, setMediaError] = useState(false);
   const [hasUnsavedAnswers, setHasUnsavedAnswers] = useState(false);
   const [candidateName, setCandidateName] = useState(initialPayload.attempt.candidate_name ?? "");
   const [candidateNumber, setCandidateNumber] = useState(initialPayload.attempt.candidate_number ?? "");
+  const [audioCueItemId, setAudioCueItemId] = useState<string | null>(null);
+  const [listeningLocked, setListeningLocked] = useState(false);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
   const pendingAnswers = useRef(new Map<string, { question: ExamQuestion; selectedOptionId: string | null }>());
   const pendingStorageKey = `jlpt-exam-pending-answers:${initialPayload.attempt.id}`;
   const timedOutKey = useRef("");
-  const signOutAfterConfirmation = useRef<(() => void) | null>(null);
+  const timedOutAudioKey = useRef("");
   const activeSection = payload.active_section;
+  const activeSectionAudio = activeSection ? payload.section_audio?.[activeSection.section_code] ?? null : null;
+  const listeningSection = Boolean(activeSection?.section_code.startsWith("listening"));
+  const breakActive = !activeSection && Boolean(payload.attempt.break_deadline_at) && payload.attempt.status === "in_progress";
+  const nextSection = payload.sections.find((section) => section.status === "locked") ?? null;
   const candidateCover = payload.attempt.preparation_required && !payload.attempt.preparation_started_at;
-  const preparationActive = payload.attempt.preparation_required && Boolean(payload.attempt.preparation_started_at) && !activeSection;
+  const preparationActive = payload.attempt.preparation_required
+    && Boolean(payload.attempt.preparation_started_at)
+    && !activeSection
+    && payload.sections.length > 0
+    && payload.sections.every((section) => section.status === "locked");
   const answeredCount = payload.questions.filter((question) => Boolean(question.selected_option_id)).length;
   const flaggedCount = payload.questions.filter((question) => question.is_flagged).length;
-  const finished = !activeSection && !candidateCover && !preparationActive && payload.attempt.status === "in_progress";
+  const finished = !activeSection && !candidateCover && !preparationActive && !breakActive && payload.attempt.status === "in_progress";
+  const confirmDialogKind = confirmExit ? "exit" : confirmFinishSection ? "finish-section" : confirmSubmit ? "submit" : null;
 
   function persistPendingAnswers() {
     try {
@@ -317,6 +347,19 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
   }, []);
 
   useEffect(() => {
+    const syncFullscreen = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
+
+  useEffect(() => {
+    const dialog = confirmDialogRef.current;
+    if (!dialog) return;
+    if (confirmDialogKind && !dialog.open) dialog.showModal();
+    else if (!confirmDialogKind && dialog.open) dialog.close();
+  }, [confirmDialogKind]);
+
+  useEffect(() => {
     if (payload.attempt.status !== "in_progress") return;
     const guardedUrl = window.location.href;
     const currentState = window.history.state && typeof window.history.state === "object" ? window.history.state as Record<string, unknown> : {};
@@ -331,8 +374,6 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
     function guardBrowserBack(event: PopStateEvent) {
       event.stopImmediatePropagation();
       window.history.pushState(guardState, "", guardedUrl);
-      signOutAfterConfirmation.current = null;
-      setExitAction("dashboard");
       setConfirmExit(true);
     }
 
@@ -359,16 +400,30 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
     setPayload(mergePendingAnswers(next));
     setCandidateName(next.attempt.candidate_name ?? "");
     setCandidateNumber(next.attempt.candidate_number ?? "");
-    setSelectedIndex(0);
-    if (["submitted", "expired"].includes(next.attempt.status)) router.replace(`/results/${next.attempt.id}`);
+    setAudioCueItemId(null);
+    setListeningLocked(false);
+    setConfirmSubmit(false);
+    setConfirmFinishSection(false);
+    if (["submitted", "expired"].includes(next.attempt.status)) {
+      exitExamFullscreen();
+      router.replace(`/results/${next.attempt.id}`);
+    }
   }
 
   useEffect(() => {
-    const deadline = activeSection?.deadline_at ?? (preparationActive ? payload.attempt.preparation_deadline_at : null);
+    const deadline = activeSection?.deadline_at ?? (breakActive ? payload.attempt.break_deadline_at : preparationActive ? payload.attempt.preparation_deadline_at : null);
     if (!deadline) return;
-    const attemptKey = `${payload.attempt.id}:${activeSection?.section_code ?? "preparation"}:${deadline}`;
+    const attemptKey = `${payload.attempt.id}:${activeSection?.section_code ?? (breakActive ? "break" : "preparation")}:${deadline}`;
     const update = () => {
-      const seconds = secondsUntil(deadline);
+      let displayedDeadline = deadline;
+      const pauseStartedAt = activeSectionAudio?.recovery_pause_started_at;
+      const pauseGrantedSeconds = activeSectionAudio?.recovery_pause_granted_seconds ?? 0;
+      if (activeSection && listeningSection && pauseStartedAt && pauseGrantedSeconds > 0) {
+        const elapsedMs = Math.max(0, Date.now() - Date.parse(pauseStartedAt));
+        const unelapsedPauseMs = Math.max(0, pauseGrantedSeconds * 1000 - elapsedMs);
+        displayedDeadline = new Date(Date.parse(deadline) - unelapsedPauseMs).toISOString();
+      }
+      const seconds = secondsUntil(displayedDeadline);
       setRemaining(seconds);
       if (seconds === 0 && timedOutKey.current !== attemptKey) {
         timedOutKey.current = attemptKey;
@@ -381,19 +436,34 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
     // reloadAttempt is intentionally rebound to the current payload after the
     // deadline; including it would restart the interval after each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSection?.section_code, activeSection?.deadline_at, payload.attempt.preparation_deadline_at, preparationActive, payload.attempt.id]);
+  }, [activeSection?.section_code, activeSection?.deadline_at, activeSectionAudio?.recovery_pause_started_at, activeSectionAudio?.recovery_pause_granted_seconds, listeningSection, payload.attempt.preparation_deadline_at, payload.attempt.break_deadline_at, preparationActive, breakActive, payload.attempt.id]);
+
+  useEffect(() => {
+    if (remaining > 0 || !listeningSection || !activeSectionAudio || activeSectionAudio.playback_status !== "started") return;
+    const key = `${payload.attempt.id}:${activeSection?.section_code}:${activeSection?.deadline_at}`;
+    if (timedOutAudioKey.current === key) return;
+    timedOutAudioKey.current = key;
+    void recordSectionAudioEvent("section_timed_out", activeSectionAudio.playback_position_ms ?? 0);
+    // The end timestamp is stable for the active listening section.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remaining, listeningSection, activeSectionAudio?.playback_status, payload.attempt.id, activeSection?.section_code, activeSection?.deadline_at]);
 
   useEffect(() => {
     let cancelled = false;
     async function loadMedia() {
-      if (!payload.assets.length) {
+      const sectionAssets = Object.values(payload.section_audio ?? {});
+      const assetsToSign = [
+        ...payload.assets.map((asset) => ({ storage_path: asset.storage_path })),
+        ...sectionAssets.map((asset) => ({ storage_path: asset.storage_path })),
+      ];
+      if (!assetsToSign.length) {
         setMediaUrls({});
         setMediaError(false);
         return;
       }
       const supabase = createSupabaseBrowserClient();
       if (!supabase) return;
-      const entries = await Promise.all(payload.assets.map(async (asset) => {
+      const entries = await Promise.all(assetsToSign.map(async (asset) => {
         // Cover the longest official single section (110 minutes) with a small
         // playback buffer so listening media does not expire mid-exam.
         const { data, error: signedError } = await supabase.storage.from("jlpt-question-assets").createSignedUrl(asset.storage_path, 7200);
@@ -405,7 +475,7 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
     }
     void loadMedia();
     return () => { cancelled = true; };
-  }, [payload.assets]);
+  }, [payload.assets, payload.section_audio]);
 
   async function saveAnswer(question: ExamQuestion, selectedOptionId: string | null) {
     const supabase = createSupabaseBrowserClient();
@@ -473,6 +543,85 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
     setBusy(false);
   }
 
+  async function claimSectionAudio(recovery: boolean) {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || !activeSection || !activeSectionAudio) {
+      setError("exam.errorConfig");
+      throw new Error("Listening setup is unavailable");
+    }
+    const { data, error: claimError } = await supabase.rpc("claim_exam_section_audio_playback", {
+      p_attempt_id: payload.attempt.id,
+      p_section_code: activeSection.section_code,
+      p_recovery: recovery,
+    });
+    if (claimError) {
+      setError("exam.audioAuditSave");
+      throw claimError;
+    }
+    if (data === true && recovery) await reloadAttempt();
+    return data === true;
+  }
+
+  async function refreshSectionAudioUrl() {
+    if (!activeSectionAudio) return null;
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) return null;
+    const { data, error: signingError } = await supabase.storage
+      .from("jlpt-question-assets")
+      .createSignedUrl(activeSectionAudio.storage_path, 7200);
+    if (signingError || !data?.signedUrl) return null;
+    setMediaUrls((current) => ({ ...current, [activeSectionAudio.storage_path]: data.signedUrl }));
+    setMediaError(false);
+    return data.signedUrl;
+  }
+
+  async function recordSectionAudioEvent(eventType: "interrupted" | "failed" | "buffering" | "progress" | "page_unload" | "visibility_lost" | "visibility_restored" | "section_timed_out", positionMs: number) {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || !activeSection) return;
+    const { error: eventError } = await supabase.rpc("record_exam_section_audio_event", {
+      p_attempt_id: payload.attempt.id,
+      p_section_code: activeSection.section_code,
+      p_event_type: eventType,
+      p_position_ms: positionMs,
+    });
+    if (eventError) setError("exam.audioAuditSave");
+    else if (eventType === "interrupted" || eventType === "failed") await reloadAttempt();
+  }
+
+  async function completeSectionAudio(positionMs: number): Promise<boolean> {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || !activeSection) {
+      setError("exam.errorConfig");
+      return false;
+    }
+    setListeningLocked(true);
+    setBusy(true);
+    setError(null);
+    const args = {
+      p_attempt_id: payload.attempt.id,
+      p_section_code: activeSection.section_code,
+      p_position_ms: positionMs,
+    };
+    let { error: completionError } = await supabase.rpc("complete_exam_section_audio_playback", args);
+    if (completionError) ({ error: completionError } = await supabase.rpc("complete_exam_section_audio_playback", args));
+    if (completionError) {
+      setError("exam.audioAuditSave");
+      setBusy(false);
+      return false;
+    }
+    await saveQueue.current.catch(() => undefined);
+    if (pendingAnswers.current.size > 0) {
+      setError("exam.unsavedBeforeAdvance");
+      setBusy(false);
+      return false;
+    }
+    const { error: advanceError } = await supabase.rpc("advance_exam_section", { p_attempt_id: payload.attempt.id });
+    if (advanceError) setError("exam.errorAdvance");
+    else await reloadAttempt();
+    setBusy(false);
+    return !advanceError;
+  }
+
   async function submitAttempt() {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) { setError("exam.errorConfig"); return; }
@@ -491,42 +640,51 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
       setBusy(false);
       return;
     }
+    exitExamFullscreen();
     router.replace(`/results/${String(data ?? payload.attempt.id)}`);
     router.refresh();
   }
 
-  function requestDashboardExit(event: React.MouseEvent<HTMLAnchorElement>) {
-    if (payload.attempt.status !== "in_progress") return;
-    event.preventDefault();
-    signOutAfterConfirmation.current = null;
-    setExitAction("dashboard");
-    setConfirmExit(true);
-  }
-
-  function requestSignOutConfirmation(continueSignOut: () => void) {
-    signOutAfterConfirmation.current = continueSignOut;
-    setExitAction("signOut");
-    setConfirmExit(true);
-  }
-
-  function cancelExitConfirmation() {
-    signOutAfterConfirmation.current = null;
+  function dismissConfirmDialog() {
     setConfirmExit(false);
+    setConfirmFinishSection(false);
+    setConfirmSubmit(false);
+  }
+
+  function confirmDialogAction() {
+    if (confirmExit) {
+      confirmExitDestination();
+      return;
+    }
+    if (confirmFinishSection) {
+      setConfirmFinishSection(false);
+      void advanceSection();
+      return;
+    }
+    if (confirmSubmit) {
+      setConfirmSubmit(false);
+      void submitAttempt();
+    }
   }
 
   function confirmExitDestination() {
-    const continueSignOut = signOutAfterConfirmation.current;
-    signOutAfterConfirmation.current = null;
     setConfirmExit(false);
-    if (continueSignOut) {
-      continueSignOut();
-      return;
-    }
+    exitExamFullscreen();
     router.push("/dashboard");
+  }
+
+  function exitExamFullscreen() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  }
+
+  function enterFullscreen() {
+    if (document.fullscreenElement || !document.documentElement.requestFullscreen) return;
+    void document.documentElement.requestFullscreen({ navigationUI: "hide" }).catch(() => setError("exam.fullscreenUnavailable"));
   }
 
   async function beginPreparation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    enterFullscreen();
     const supabase = createSupabaseBrowserClient();
     if (!supabase) { setError("exam.errorConfig"); return; }
     if (!candidateName.trim()) { setError("exam.candidateNameRequired"); return; }
@@ -552,34 +710,64 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
 
   const unanswered = payload.questions.length - answeredCount;
 
-  function focusQuestion(index: number) {
-    setSelectedIndex(index);
-    window.requestAnimationFrame(() => document.getElementById(`exam-question-${payload.questions[index]?.form_item_id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  function focusQuestion(question: ExamQuestion) {
+    window.requestAnimationFrame(() => document.getElementById(`exam-question-${question.form_item_id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
-  function selectFromAnswerSheet(question: ExamQuestion, optionId: string, index: number) {
-    focusQuestion(index);
+  function selectFromAnswerSheet(question: ExamQuestion, optionId: string) {
+    focusQuestion(question);
     void saveAnswer(question, optionId);
+  }
+
+  async function extendBreak() {
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase || busy || !breakActive) return;
+    setBusy(true); setError(null);
+    const { error: extendError } = await supabase.rpc("extend_exam_section_break", { p_attempt_id: payload.attempt.id });
+    if (extendError) setError("exam.breakExtensionUnavailable");
+    else await reloadAttempt();
+    setBusy(false);
   }
 
   return (
     <div className="exam-shell active-exam-shell">
       <a className="skip-link" href="#exam-content">{t("common.skip")}</a>
       <header className="exam-topbar">
-        <Link className="exam-topbar__brand" href="/dashboard" onClick={requestDashboardExit}><span aria-hidden="true">JLPT</span><strong>{t("exam.workspace")}</strong></Link>
+        <div className="exam-topbar__brand"><span aria-hidden="true">JLPT</span><strong>{t("exam.workspace")}</strong></div>
         <p>JLPT {payload.attempt.level} · {payload.attempt.form_code} · {t("exam.form")} {payload.attempt.version}</p>
-        <LanguageSwitch compact />
-        <div className="exam-topbar__account-actions"><Link className="exam-topbar__exit" href="/dashboard" onClick={requestDashboardExit}>{t("exam.exitDashboard")}</Link><SignOutButton className="exam-topbar__signout" onRequestSignOut={requestSignOutConfirmation} /></div>
+        {!fullscreen ? <button className="exam-topbar__fullscreen" type="button" onClick={enterFullscreen}><Maximize2 size={14} aria-hidden="true" />{t("exam.enterFullscreen")}</button> : <span className="exam-topbar__fullscreen-state">{t("exam.fullscreenActive")}</span>}
       </header>
+      <dialog
+        ref={confirmDialogRef}
+        className="exam-confirm-dialog"
+        aria-labelledby="exam-confirm-title"
+        aria-describedby="exam-confirm-description"
+        onCancel={(event) => { event.preventDefault(); dismissConfirmDialog(); }}
+      >
+        <p className="exam-confirm-dialog__eyebrow">{t("exam.workspace")}</p>
+        <h2 id="exam-confirm-title">{confirmDialogKind === "exit" ? t("exam.exitConfirmTitle") : confirmDialogKind === "finish-section" ? t("exam.finishSectionTitle") : t("exam.confirmGroup")}</h2>
+        <p id="exam-confirm-description">{confirmDialogKind === "exit"
+          ? t("exam.exitConfirmBody")
+          : confirmDialogKind === "finish-section"
+            ? nextSection ? t("exam.finishSectionBody") : t("exam.finishSectionBodyLast")
+            : t("exam.submitWarning")}</p>
+        <div className="exam-confirm-dialog__actions">
+          <button className="exam-control" type="button" disabled={busy} onClick={confirmDialogAction}>
+            {confirmDialogKind === "exit" ? t("exam.confirmExit") : confirmDialogKind === "finish-section" ? t("exam.finishSectionConfirm") : busy ? t("exam.submitting") : t("exam.confirmSubmission")}
+          </button>
+          <button className="exam-control exam-control--quiet" type="button" disabled={busy} onClick={dismissConfirmDialog}>
+            {confirmDialogKind === "exit" ? t("exam.stayInExam") : confirmDialogKind === "finish-section" ? t("exam.keepWorking") : t("exam.continueReviewing")}
+          </button>
+        </div>
+      </dialog>
       <main className="exam-main" id="exam-content" tabIndex={-1}>
-        {confirmExit ? <section className="exam-exit-confirm" role="group" aria-labelledby="exam-exit-title"><h2 id="exam-exit-title">{t(exitAction === "signOut" ? "exam.signOutConfirmTitle" : "exam.exitConfirmTitle")}</h2><p>{t(exitAction === "signOut" ? "exam.signOutConfirmBody" : "exam.exitConfirmBody")}</p><div><button className="exam-control" type="button" onClick={confirmExitDestination}>{t(exitAction === "signOut" ? "exam.confirmSignOut" : "exam.confirmExit")}</button><button className="exam-control exam-control--quiet" type="button" onClick={cancelExitConfirmation}>{t("exam.stayInExam")}</button></div></section> : null}
         <div className="exam-workspace">
           <div className="exam-workspace__head">
-            <div><span className="exam-kicker">{candidateCover ? t("exam.candidateStep") : preparationActive ? t("exam.preparationStep") : activeSection ? t("exam.timedSection", { order: activeSection.section_order }) : t("exam.reviewSection")}</span><h1>{candidateCover ? t("exam.candidateTitle") : preparationActive ? t("exam.preparationTitle") : activeSection ? label(activeSection.section_code, t, payload.attempt.level) : t("exam.readySubmit")}</h1><p>{candidateCover ? t("exam.candidateLede") : preparationActive ? t("exam.preparationLede") : t("exam.answerProgress", { answered: answeredCount, total: payload.questions.length, flagged: flaggedCount })}</p></div>
-            {activeSection || preparationActive ? <div className="exam-clock" role="timer" aria-live="off" aria-label={t("exam.remaining", { time: formatTime(remaining) })}><Clock3 size={17} aria-hidden="true" /><span>{formatTime(remaining)}</span><small>{activeSection ? t("exam.sectionTime") : t("exam.preparationTime")}</small></div> : null}
+            <div><span className="exam-kicker">{candidateCover ? t("exam.candidateStep") : preparationActive ? t("exam.preparationStep") : breakActive ? t("exam.breakStep") : activeSection ? t("exam.timedSection", { order: activeSection.section_order }) : t("exam.reviewSection")}</span><h1>{candidateCover ? t("exam.candidateTitle") : preparationActive ? t("exam.preparationTitle") : breakActive ? t("exam.breakTitle") : activeSection ? label(activeSection.section_code, t, payload.attempt.level) : t("exam.readySubmit")}</h1><p>{candidateCover ? t("exam.candidateLede") : preparationActive ? t("exam.preparationLede") : breakActive ? t("exam.breakLede") : t("exam.answerProgress", { answered: answeredCount, total: payload.questions.length, flagged: flaggedCount })}</p></div>
+            {activeSection || preparationActive || breakActive ? <div className="exam-clock" role="timer" aria-live="off" aria-label={t("exam.remaining", { time: formatTime(remaining) })}><Clock3 size={17} aria-hidden="true" /><span>{formatTime(remaining)}</span><small>{breakActive ? t("exam.breakTime") : activeSection ? t("exam.sectionTime") : t("exam.preparationTime")}</small></div> : null}
           </div>
           {!online ? <div className="exam-preview-banner exam-preview-banner--offline" role="status"><WifiOff size={15} aria-hidden="true" /> {t("exam.offline")}</div> : null}
-          {!candidateCover && !preparationActive && payload.sections.length > 0 ? <div className="exam-progress" aria-label={t("exam.sections")}>{payload.sections.map((section) => <div className={`exam-progress__section ${section.status === "active" ? "is-active" : ""} ${section.status === "completed" ? "is-answered" : ""}`} key={section.section_code} aria-current={section.status === "active" ? "step" : undefined}><span className="exam-progress__index">{String(section.section_order).padStart(2, "0")}</span><span className="exam-progress__name">{label(section.section_code, t, payload.attempt.level)}</span><span className="exam-progress__time">{label(section.status, t)}</span></div>)}</div> : null}
+          {!candidateCover && !preparationActive && payload.sections.length > 0 ? <div className="exam-progress" aria-label={t("exam.sections")}>{payload.sections.map((section) => <div className={`exam-progress__section ${section.status === "active" ? "is-active" : ""} ${section.status === "completed" || section.status === "expired" ? "is-answered" : ""}`} key={section.section_code} aria-current={section.status === "active" ? "step" : undefined}><span className="exam-progress__index">{String(section.section_order).padStart(2, "0")}</span><span className="exam-progress__name">{label(section.section_code, t, payload.attempt.level)}</span><span className="exam-progress__time">{label(section.status, t)}</span></div>)}</div> : null}
 
           {candidateCover ? <form className="exam-cover-paper" onSubmit={(event) => void beginPreparation(event)}>
             <header className="exam-paper__header"><div><p>{t("exam.candidateCover")}</p><strong>Japanese-Language Proficiency Test · {payload.attempt.level}</strong></div><span>{payload.attempt.form_code} · {t("exam.form")} {payload.attempt.version}</span></header>
@@ -596,46 +784,69 @@ export function ActiveExamSession({ initialPayload }: { initialPayload: ExamAtte
             <h2>{t("exam.preparationTitle")}</h2><p>{t("exam.preparationInstructions")}</p>
             <dl className="exam-cover-facts"><div><dt>{t("exam.candidateName")}</dt><dd>{payload.attempt.candidate_name}</dd></div>{payload.attempt.candidate_number ? <div><dt>{t("exam.candidateNumber")}</dt><dd>{payload.attempt.candidate_number}</dd></div> : null}</dl>
             <p className="exam-preparation-notice">{t("exam.preparationNotice")}</p>
+          </section> : breakActive ? <section className="exam-break-paper exam-paper" aria-labelledby="exam-break-heading">
+            <header className="exam-paper__header"><div><p>{t("exam.breakStep")}</p><strong>Japanese-Language Proficiency Test · {payload.attempt.level}</strong></div><span>{payload.attempt.form_code} · {t("exam.form")} {payload.attempt.version}</span></header>
+            <div className="exam-break-paper__body"><p className="exam-kicker">{t("exam.sectionBreak")}</p><h2 id="exam-break-heading">{t("exam.breakTitle")}</h2><p>{nextSection ? t("exam.breakNextSection", { section: label(nextSection.section_code, t, payload.attempt.level) }) : t("exam.breakLede")}</p><p>{t("exam.breakAutoAdvance")}</p>{payload.attempt.break_extended_at ? <p className="exam-break-paper__extended" role="status">{t("exam.breakExtensionUsed")}</p> : <button className="exam-control exam-break-paper__extend" type="button" disabled={busy || remaining <= 0} onClick={() => void extendBreak()}>{t("exam.addThreeMinutes")}</button>}</div>
           </section> : payload.questions.length > 0 && activeSection ? <div className="exam-question-layout">
-            <aside className="exam-question-rail" aria-label={t("exam.sectionQuestions")}>
-              <p>{t("exam.sectionQuestionsHeading")}</p>
-              {payload.questions.map((question, index) => <button type="button" key={question.form_item_id} className={`exam-question-rail__item ${selectedIndex === index ? "is-active" : ""} ${question.selected_option_id ? "is-answered" : ""}`} onClick={() => focusQuestion(index)} aria-current={selectedIndex === index ? "step" : undefined}><span>{String(question.position).padStart(2, "0")}</span>{t("exam.question", { number: question.position })}{question.selected_option_id ? <Check size={14} aria-label={t("exam.answered")} /> : null}{question.is_flagged ? <Flag size={13} aria-label={t("exam.flagged")} /> : null}</button>)}
-            </aside>
             <section className="exam-question-panel exam-paper" aria-label={`${label(activeSection.section_code, t, payload.attempt.level)} question paper`}>
               <header className="exam-paper__header"><div><p>Japanese-Language Proficiency Test · {payload.attempt.level}</p><strong>{label(activeSection.section_code, t, payload.attempt.level)}</strong></div><span>{payload.attempt.form_code} · {payload.attempt.version}</span></header>
               <div className="exam-paper__candidate"><div><span>{t("exam.candidateName")}</span><strong>{payload.attempt.candidate_name || "—"}</strong></div>{payload.attempt.candidate_number ? <div><span>{t("exam.candidateNumber")}</span><strong>{payload.attempt.candidate_number}</strong></div> : null}</div>
               <div className="exam-paper__directions"><strong>{t("exam.instructions")}</strong><p>{t("exam.paperInstructions")}</p></div>
+              {activeSectionAudio ? mediaUrls[activeSectionAudio.storage_path] ? <ContinuousAudioPlayer
+                key={`${payload.attempt.id}:${activeSection?.section_code}`}
+                src={mediaUrls[activeSectionAudio.storage_path]}
+                fileName={activeSectionAudio.file_name ?? activeSectionAudio.storage_path.split("/").at(-1) ?? t("exam.listeningAudio")}
+                durationSeconds={activeSectionAudio.duration_seconds}
+                cues={activeSectionAudio.cue_map ?? []}
+                recoveryPolicy={activeSectionAudio.recovery_policy}
+                initialStatus={activeSectionAudio.playback_status}
+                recoveryCount={activeSectionAudio.recovery_count}
+                resumePositionMs={activeSectionAudio.playback_position_ms}
+                onRefresh={refreshSectionAudioUrl}
+                autoStart
+                labels={{
+                  title: t("exam.listeningAudio"), preparing: t("exam.audioPreparing"), ready: t("exam.audioReady"), playing: t("exam.audioPlaying"),
+                  start: t("exam.playListening"), recovery: t("exam.audioRecovery"), loadingError: t("exam.audioLoadingError"),
+                  noRecovery: t("exam.audioNoRecovery"), interrupted: t("exam.audioInterrupted"), buffering: t("exam.audioBuffering"),
+                  completed: t("exam.audioPlayed"), retryCompletion: t("exam.audioRetryCompletion"), nowPlaying: t("exam.audioNowPlaying"), invalidFile: t("exam.audioInvalidRecording"),
+                }}
+                onStart={claimSectionAudio}
+                onComplete={completeSectionAudio}
+                onEvent={recordSectionAudioEvent}
+                onCueChange={(cue) => setAudioCueItemId(cue?.form_item_id ?? null)}
+              /> : <p className="exam-save-state" role="status">{t("exam.mediaUnavailable")}</p> : null}
               {payload.questions.map((question, index) => {
                 const questionMedia = payload.assets.filter((asset) => asset.question_id === question.question_id);
-                return <article className={`exam-paper__question ${selectedIndex === index ? "is-active" : ""}`} id={`exam-question-${question.form_item_id}`} key={question.form_item_id} onFocus={() => setSelectedIndex(index)}>
+                return <article className={`exam-paper__question ${audioCueItemId === question.form_item_id ? "is-audio-cue" : ""}`} id={`exam-question-${question.form_item_id}`} key={question.form_item_id}>
                   <div className="exam-question-panel__meta"><span>{label(question.item_type_code, t)}</span><span>{t("exam.questionPosition", { current: question.position, total: payload.questions.length })}</span></div>
                   {question.stimulus ? <div className="exam-question-stimulus" lang="ja">{content(question.stimulus)}</div> : null}
                   <div className="exam-question-rich-content" lang="ja">{content(question.prompt)}</div>
                   {questionMedia.map((asset) => {
                     const url = mediaUrls[asset.storage_path];
                     if (!url) return null;
-                    return asset.media_type.startsWith("audio/") ? <ListeningAudioPlayer asset={asset} attemptId={payload.attempt.id} key={asset.storage_path} src={url} t={t} /> : asset.media_type.startsWith("image/") ? <img className="exam-question-asset-image" key={asset.storage_path} src={url} alt={t("exam.questionImage")} /> : null;
+                    return asset.media_type.startsWith("audio/") ? (!activeSectionAudio ? <ListeningAudioPlayer asset={asset} attemptId={payload.attempt.id} key={asset.storage_path} src={url} t={t} /> : null) : asset.media_type.startsWith("image/") ? <img className="exam-question-asset-image" key={asset.storage_path} src={url} alt={t("exam.questionImage")} /> : null;
                   })}
                   {mediaError ? <p className="exam-save-state" role="status">{t("exam.mediaUnavailable")}</p> : null}
                   <fieldset className="exam-answer-list">
                     <legend className="sr-only">{t("exam.question", { number: index + 1 })} · {t("exam.chooseAnswer")}</legend>
-                    {question.options.map((option) => <label className={`exam-answer-option ${question.selected_option_id === option.id ? "is-selected" : ""}`} key={option.id}><input type="radio" name={question.form_item_id} value={option.id} checked={question.selected_option_id === option.id} disabled={busy || remaining <= 0} onChange={() => void saveAnswer(question, option.id)} /><span className="exam-answer-option__letter">{option.id}</span><span lang="ja">{content(option.content ?? option.text)}</span></label>)}
+                    {question.options.map((option) => <label className={`exam-answer-option ${question.selected_option_id === option.id ? "is-selected" : ""}`} key={option.id}><input type="radio" name={question.form_item_id} value={option.id} checked={question.selected_option_id === option.id} disabled={busy || remaining <= 0 || listeningLocked} onChange={() => void saveAnswer(question, option.id)} /><span className="exam-answer-option__letter">{option.id}</span><span lang="ja">{content(option.content ?? option.text)}</span></label>)}
                   </fieldset>
-                  <button className={`exam-finish-link exam-paper__flag ${question.is_flagged ? "is-flagged" : ""}`} type="button" disabled={busy || remaining <= 0} onClick={() => void toggleFlag(question)}><Flag size={14} aria-hidden="true" /> {question.is_flagged ? t("exam.unflag") : t("exam.flagForReview")}</button>
+                  <button className={`exam-finish-link exam-paper__flag ${question.is_flagged ? "is-flagged" : ""}`} type="button" disabled={busy || remaining <= 0 || listeningLocked} onClick={() => void toggleFlag(question)}><Flag size={14} aria-hidden="true" /> {question.is_flagged ? t("exam.unflag") : t("exam.flagForReview")}</button>
                 </article>;
               })}
               <p className="exam-save-state" aria-live="polite">{online ? t("exam.answerStatus", { status: t(`exam.${saveState}` as MessageKey) }) : t("exam.offlineHeld")}</p>
               {hasUnsavedAnswers ? <button className="exam-finish-link" type="button" disabled={!online || busy} onClick={() => void retryUnsavedAnswers()}>{t("exam.retrySave")}</button> : null}
-              <div className="exam-question-panel__footer active-exam-footer"><span>{t("exam.answerProgress", { answered: answeredCount, total: payload.questions.length, flagged: flaggedCount })}</span><button className="exam-control" type="button" disabled={busy} onClick={() => void advanceSection()}>{busy ? t("exam.savingSection") : t("exam.finishSection")} <ArrowRight size={16} aria-hidden="true" /></button></div>
+              <div className="exam-question-panel__footer active-exam-footer">
+                <span>{listeningSection && activeSectionAudio && !listeningLocked ? t("exam.audioReady") : listeningLocked ? t("exam.audioTransition") : t("exam.answerProgress", { answered: answeredCount, total: payload.questions.length, flagged: flaggedCount })}</span>
+                {!listeningSection && remaining > 0 ? <button className="exam-control exam-control--quiet exam-finish-section" type="button" disabled={busy || saveState === "saving" || hasUnsavedAnswers || !online} onClick={() => setConfirmFinishSection(true)}>{t("exam.finishSection")}</button> : null}
+              </div>
             </section>
-            <ExamAnswerSheet questions={payload.questions} t={t} onSelect={selectFromAnswerSheet} disabled={busy || remaining <= 0} />
+            <ExamAnswerSheet questions={payload.questions} t={t} onSelect={selectFromAnswerSheet} disabled={busy || remaining <= 0 || listeningLocked} />
           </div> : <section className="exam-finish-panel">
             <h2>{finished ? t("exam.reviewAttempt") : t("exam.attemptClosed")}</h2>
-            {finished ? <><p>{t("exam.finishSummary", { answered: answeredCount, unanswered, flagged: flaggedCount })}</p>{confirmSubmit ? <div className="exam-submit-confirm" role="group" aria-label={t("exam.confirmGroup")}><p>{t("exam.submitWarning")}</p><button className="exam-control" type="button" disabled={busy} onClick={() => void submitAttempt()}>{busy ? t("exam.submitting") : t("exam.confirmSubmission")} <Send size={15} aria-hidden="true" /></button><button className="exam-control exam-control--quiet" type="button" disabled={busy} onClick={() => setConfirmSubmit(false)}>{t("exam.continueReviewing")}</button></div> : <button className="exam-control" type="button" onClick={() => setConfirmSubmit(true)}>{t("exam.reviewSubmit")} <Send size={15} aria-hidden="true" /></button>}</> : <p>{t("exam.loadingStatus")}</p>}
+            {finished ? <><p>{t("exam.finishSummary", { answered: answeredCount, unanswered, flagged: flaggedCount })}</p><button className="exam-control" type="button" onClick={() => setConfirmSubmit(true)}>{t("exam.reviewSubmit")} <Send size={15} aria-hidden="true" /></button></> : <p>{t("exam.loadingStatus")}</p>}
           </section>}
-          {confirmSubmit && activeSection ? <div className="exam-submit-confirm" role="group" aria-label={t("exam.confirmEarlyGroup")}><p>{t("exam.submitWarning")} {t("exam.unansweredEarly", { count: unanswered })}</p><button className="exam-control" type="button" disabled={busy} onClick={() => void submitAttempt()}>{busy ? t("exam.submitting") : t("exam.confirmSubmission")} <Send size={15} aria-hidden="true" /></button><button className="exam-control exam-control--quiet" type="button" disabled={busy} onClick={() => setConfirmSubmit(false)}>{t("exam.keepWorking")}</button></div> : null}
           {error ? <p className="exam-error" role="alert">{t(error)}</p> : null}
-          {activeSection && payload.questions.length > 0 ? <button className="exam-finish-link" type="button" onClick={() => setConfirmSubmit(true)}>{t("exam.earlySubmit")}</button> : null}
         </div>
       </main>
     </div>
