@@ -1445,6 +1445,8 @@ html.origami-scroll-motion-ready [data-origami-reveal="shown"] {
 .practice-premium-gate h2 { margin: 0; color: #392a30; font: 600 clamp(22px, 3vw, 28px)/1.3 var(--font-display); }
 .practice-premium-gate p { max-width: 64ch; margin: 0; color: #60434d; line-height: 1.65; }
 .practice-mistakes-workspace { display: grid; gap: 20px; }
+.practice-mistakes-workspace__head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.practice-mistakes-workspace__head p { margin: 0; color: #67535a; font-size: 13px; line-height: 1.5; }
 .practice-mistake-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 16px; border: 1px solid #ead0d0; background: linear-gradient(135deg, #fffaf6, #fff2f1); }
 .practice-mistake-filters label { display: grid; align-content: start; gap: 7px; color: #70515e; font-size: 12px; }
 .practice-mistake-filters select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid #dfc3c6; background: #fffdfa; color: #49323c; }
