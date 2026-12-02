@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildMistakeQuizItems, planGrantsMistakeQuiz } from "../../src/lib/mistake-quiz-helpers.ts";
+import { localizedExplanation, optionText, rationaleForOption } from "../../src/lib/question-review.ts";
 
 test("planGrantsMistakeQuiz enforces premium mistake_quiz feature gating", () => {
   assert.equal(planGrantsMistakeQuiz(null), false);
@@ -43,6 +44,7 @@ test("buildMistakeQuizItems maps exam mistakes into localized quiz cards", () =>
     "en",
     images,
     tagLabels,
+    { optionText, localizedExplanation, rationaleForOption },
   );
 
   assert.equal(items.length, 1);
