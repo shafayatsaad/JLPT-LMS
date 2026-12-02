@@ -260,6 +260,7 @@ set name = case code
       'detailed_results', true,
       'premium_explanations', true,
       'full_mistake_notebook', true,
+      'mistake_quiz', true,
       'targeted_practice', true,
       'priority_support', true,
       'demo_only', true
