@@ -1,10 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
-import { ArrowUpRight, BookOpenCheck } from "lucide-react";
+import { BookOpenCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { LocalizedText } from "@/components/i18n/localized-text";
 import { useLocale } from "@/components/i18n/locale-provider";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
@@ -17,33 +15,19 @@ export type PracticeTagOption = {
   question_count: number;
 };
 
-export type PracticeHistoryItem = {
-  id: string;
-  level: JlptLevel;
-  tag_slug: string;
-  status: "in_progress" | "submitted";
-  question_count: number;
-  raw_correct: number | null;
-  created_at: string;
-};
-
 const levels: JlptLevel[] = ["N1", "N2", "N3", "N4", "N5"];
 
 export function TargetedPracticeSetup({
   tags,
-  history,
   initialLevel,
   initialTagSlug,
-  timeZone,
 }: {
   tags: PracticeTagOption[];
-  history: PracticeHistoryItem[];
   initialLevel: JlptLevel;
   initialTagSlug?: string;
-  timeZone: string;
 }) {
   const router = useRouter();
-  const { t, language } = useLocale();
+  const { t } = useLocale();
   const [level, setLevel] = useState<JlptLevel>(initialLevel);
   const levelTags = tags.filter((tag) => tag.level === level);
   const [tagSlug, setTagSlug] = useState(levelTags.find((tag) => tag.tag_slug === initialTagSlug)?.tag_slug ?? levelTags[0]?.tag_slug ?? "");
@@ -107,18 +91,6 @@ export function TargetedPracticeSetup({
           <BookOpenCheck size={17} aria-hidden="true" /> {busy ? t("practice.starting") : t("practice.start")}
         </button>
       ) : <p className="inline-notice">{t("practice.noSkills")}</p>}
-
-      <section className="practice-history">
-        <h2>{t("practice.history")}</h2>
-        {history.length ? <ul className="record-list">{history.map((item) => (
-          <li key={item.id}>
-            <span><strong>{item.level} · {item.tag_slug.replaceAll("-", " ")}</strong><small>{new Date(item.created_at).toLocaleString(language === "bn" ? "bn-BD" : "en", { dateStyle: "medium", timeStyle: "short", timeZone })}{item.raw_correct !== null ? ` · ${item.raw_correct}/${item.question_count}` : ""}</small></span>
-            <Link className="text-link" href={item.status === "submitted" ? `/practice/${item.id}/review` : `/practice/${item.id}`}>
-              {item.status === "submitted" ? t("practice.review") : t("practice.resume")} <ArrowUpRight size={15} aria-hidden="true" />
-            </Link>
-          </li>
-        ))}</ul> : <p className="data-footnote"><LocalizedText messageKey="practice.historyEmpty" /></p>}
-      </section>
     </div>
   );
 }
