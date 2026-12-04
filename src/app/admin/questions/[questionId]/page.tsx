@@ -18,6 +18,8 @@ type Question = {
   score_category_code: string;
   item_type_code: string;
   difficulty_estimate: number | null;
+  stimulus?: unknown;
+  metadata?: Record<string, unknown> | null;
   prompt: unknown;
   options: unknown;
   status: string;
@@ -61,7 +63,7 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
     return <ProductPage eyebrow="Staff workspace" title="Question revision unavailable" description="Connect Supabase and sign in with an authorized editor or reviewer account."><ProductSection title="Setup required"><PaperPanel><p>Question details require the content workflow to be configured.</p></PaperPanel></ProductSection></ProductPage>;
   }
   const [{ data: questionData, error }, { data: roleRows }] = await Promise.all([
-    supabase.from("questions").select("id,content_key,revision,level,test_section_code,score_category_code,item_type_code,difficulty_estimate,prompt,options,status,authored_by,created_at,source_type,source_reference,rights_notes").eq("id", questionId).maybeSingle(),
+    supabase.from("questions").select("id,content_key,revision,level,test_section_code,score_category_code,item_type_code,difficulty_estimate,stimulus,metadata,prompt,options,status,authored_by,created_at,source_type,source_reference,rights_notes").eq("id", questionId).maybeSingle(),
     supabase.from("user_roles").select("role").eq("user_id", user.id),
   ]);
   if (!questionData && !error) notFound();
@@ -111,7 +113,9 @@ export default async function AdminQuestionDetailPage({ params }: { params: Prom
               <div><span>Content family</span><strong><code>{question.content_key}</code></strong></div>
               <div><span>Created</span><strong>{prettyDate(question.created_at)}</strong></div>
             </div>
-            <div className="review-queue__content" lang="ja"><strong>Prompt</strong><p className="question-draft-preview">{contentText(question.prompt)}</p><strong>Options</strong><ol type="A">{(Array.isArray(question.options) ? question.options : []).map((option, index) => { const item = option as Record<string, unknown>; return <li key={`${question.id}-option-${index}`}><span>{contentText(item.content ?? item.text)}</span><code>{String(item.id ?? "")}</code></li>; })}</ol></div>
+            <div className="review-queue__content" lang="ja">
+              {question.stimulus ? <><strong>Stimulus / Passage</strong><p className="question-draft-preview question-draft-preview__stimulus">{contentText(question.stimulus)}</p></> : null}
+              <strong>Prompt</strong><p className="question-draft-preview">{contentText(question.prompt)}</p><strong>Options</strong><ol type="A">{(Array.isArray(question.options) ? question.options : []).map((option, index) => { const item = option as Record<string, unknown>; return <li key={`${question.id}-option-${index}`}><span>{contentText(item.content ?? item.text)}</span><code>{String(item.id ?? "")}</code></li>; })}</ol></div>
             <div className="review-queue__provenance"><strong>Source: {question.source_type.replaceAll("_", " ")}</strong><p>Reference: {question.source_reference || "Original content"}</p><p>Rights notes: {question.rights_notes || "Authored as original platform content"}</p><p>Author account: <code>{question.authored_by}</code></p></div>
             {question.status === "needs_review" && (role === "reviewer" || isAdmin) ? <p><Link className="btn btn--primary" href="/admin/questions?status=needs_review">Review in question sets</Link></p> : null}
             {question.status !== "draft" ? <p className="section-note">This revision is immutable. New revisions preserve this record and every published exam snapshot.</p> : null}
