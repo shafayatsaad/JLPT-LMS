@@ -49,15 +49,25 @@ export default async function AdminQuestionSetsPage({ searchParams }: { searchPa
     return <ProductPage eyebrow="Staff workspace" title="Question sets unavailable" description="Connect the database and sign in with a content editor, reviewer or administrator account."><ProductSection title="Setup required"><PaperPanel><p>Apply the latest database migrations to organize question uploads into sets.</p></PaperPanel></ProductSection></ProductPage>;
   }
 
-  const { data, error } = await supabase.rpc("list_question_sets", {
-    p_search: search || null,
-    p_level: level || null,
-    p_status: status,
-    p_include_qa_fixtures: includeQa,
-    p_include_archived: includeArchived,
-  });
+  const [{ data, error }, { data: examFormRows }] = await Promise.all([
+    supabase.rpc("list_question_sets", {
+      p_search: search || null,
+      p_level: level || null,
+      p_status: status,
+      p_include_qa_fixtures: includeQa,
+      p_include_archived: includeArchived,
+    }),
+    supabase.from("exam_forms").select("id,form_code,status,is_frozen,manifest").order("created_at", { ascending: false }).limit(250),
+  ]);
   const allRows = (data ?? []) as unknown as QuestionSet[];
   const rows = allRows.filter((row) => includeLegacy || !row.is_legacy);
+  const formsBySetId = new Map<string, { id: string; form_code: string; status: string; is_frozen: boolean }[]>();
+  for (const form of examFormRows ?? []) {
+    const manifest = form.manifest && typeof form.manifest === "object" ? (form.manifest as Record<string, unknown>) : null;
+    const setId = typeof manifest?.source_question_set_id === "string" ? manifest.source_question_set_id : "";
+    if (!setId) continue;
+    formsBySetId.set(setId, [...(formsBySetId.get(setId) ?? []), { id: form.id, form_code: form.form_code, status: form.status, is_frozen: form.is_frozen }]);
+  }
   const canManageSet = (row: QuestionSet) => role === "admin" || (role === "content_editor" && row.created_by === user?.id);
 
   return (
@@ -83,7 +93,18 @@ export default async function AdminQuestionSetsPage({ searchParams }: { searchPa
               {rows.map((row) => (
                 <article className="question-set-card" key={row.id}>
                   <div className="question-set-card__main">
-                    <div className="question-set-card__eyebrow"><span>{row.level}</span><span className={`status-chip status-chip--${row.status === "needs_review" ? "review" : row.status === "approved" || row.status === "eligible_for_exam" ? "success" : "muted"}`}>{humanize(row.status)}</span>{row.is_legacy ? <span className="status-chip status-chip--muted">Legacy group</span> : null}{row.is_qa_fixture ? <span className="status-chip status-chip--muted">QA fixture</span> : null}</div>
+                    <div className="question-set-card__eyebrow">
+                      <span>{row.level}</span>
+                      <span className={`status-chip status-chip--${row.status === "needs_review" ? "review" : row.status === "approved" || row.status === "eligible_for_exam" ? "success" : "muted"}`}>{humanize(row.status)}</span>
+                      {!row.is_legacy ? (() => {
+                        const setForms = formsBySetId.get(row.id) ?? [];
+                        const liveForm = setForms.find((item) => item.status === "published" && item.is_frozen);
+                        if (liveForm) return <span className="status-chip status-chip--success">Live exam · {liveForm.form_code}</span>;
+                        return <span className="status-chip status-chip--muted">Not live for students</span>;
+                      })() : null}
+                      {row.is_legacy ? <span className="status-chip status-chip--muted">Legacy group</span> : null}
+                      {row.is_qa_fixture ? <span className="status-chip status-chip--muted">QA fixture</span> : null}
+                    </div>
                     <h3><Link href={`/admin/question-sets/${row.id}`}>{row.title}</Link></h3>
                     {row.is_legacy ? <p className="question-set-card__note">{row.authoring_notes || "Legacy inventory group; this is not an exam paper."}</p> : null}
                     <div className="question-set-card__sections">{row.section_counts.map((section) => <span key={section.code}>{humanize(section.code)} <strong>{section.count}</strong></span>)}</div>
