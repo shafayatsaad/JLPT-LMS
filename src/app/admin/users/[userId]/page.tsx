@@ -55,14 +55,16 @@ type UserDetail = {
     amount: number | string;
     currency: string;
     status: string;
+    target_level?: string | null;
     submitted_at: string;
     reviewed_at: string | null;
-    plan: { name?: string; code?: string; duration_days?: number } | null;
+    plan: { name?: string; code?: string; duration_days?: number; target_level?: string } | null;
   }[];
   entitlements: {
     id: string;
     plan_code: string;
     plan_name: string;
+    target_level?: string | null;
     status: string;
     starts_at: string;
     ends_at: string;
@@ -168,9 +170,9 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
 
       <ProductSection title="Payments and entitlements" className="product-section--tint">
         <PaperPanel className="data-panel">
-          {!detail.payments.length ? <div className="empty-state"><p>No payment requests found.</p></div> : <div className="table-scroll"><table><thead><tr><th>Request</th><th>Plan</th><th>Amount</th><th>Status</th><th>Submitted</th><th></th></tr></thead><tbody>{detail.payments.map((payment) => <tr key={payment.id}><td><code>{payment.id.slice(0, 8)}</code><small>{payment.provider} · {payment.payment_method.replaceAll("_", " ")}</small></td><td>{payment.plan?.name ?? payment.plan?.code ?? "Plan"}<small>{payment.plan?.duration_days ? `${payment.plan.duration_days} days` : ""}</small></td><td>{money(payment.amount, payment.currency)}</td><td><span className="status-chip">{payment.status.replaceAll("_", " ")}</span></td><td>{dateTime(payment.submitted_at)}</td><td><Link className="text-link" href={`/admin/payments/${payment.id}`}>Open review</Link></td></tr>)}</tbody></table></div>}
+          {!detail.payments.length ? <div className="empty-state"><p>No payment requests found.</p></div> : <div className="table-scroll"><table><thead><tr><th>Request</th><th>Plan &amp; level</th><th>Amount</th><th>Status</th><th>Submitted</th><th></th></tr></thead><tbody>{detail.payments.map((payment) => <tr key={payment.id}><td><code>{payment.id.slice(0, 8)}</code><small>{payment.provider} · {payment.payment_method.replaceAll("_", " ")}</small></td><td>{payment.plan?.name ?? payment.plan?.code ?? "Plan"}{(payment.target_level ?? payment.plan?.target_level) ? ` · JLPT ${payment.target_level ?? payment.plan?.target_level}` : ""}<small>{payment.plan?.duration_days ? `${payment.plan.duration_days} days` : ""}</small></td><td>{money(payment.amount, payment.currency)}</td><td><span className="status-chip">{payment.status.replaceAll("_", " ")}</span></td><td>{dateTime(payment.submitted_at)}</td><td><Link className="text-link" href={`/admin/payments/${payment.id}`}>Open review</Link></td></tr>)}</tbody></table></div>}
           <h3>Access history</h3>
-          {!detail.entitlements.length ? <div className="empty-state"><p>No entitlement records found.</p></div> : <div className="table-scroll"><table><thead><tr><th>Plan</th><th>Status</th><th>Access period</th><th>Source payment</th></tr></thead><tbody>{detail.entitlements.map((entitlement) => <tr key={entitlement.id}><td>{entitlement.plan_name}<small>{entitlement.plan_code}</small></td><td><span className="status-chip">{entitlement.status}</span></td><td>{dateTime(entitlement.starts_at)} – {dateTime(entitlement.ends_at)}</td><td>{entitlement.source_payment_submission_id ? <Link className="text-link" href={`/admin/payments/${entitlement.source_payment_submission_id}`}>{entitlement.source_payment_submission_id.slice(0, 8)}</Link> : "Manual or other source"}</td></tr>)}</tbody></table></div>}
+          {!detail.entitlements.length ? <div className="empty-state"><p>No entitlement records found.</p></div> : <div className="table-scroll"><table><thead><tr><th>Plan &amp; level</th><th>Status</th><th>Access period</th><th>Source payment</th></tr></thead><tbody>{detail.entitlements.map((entitlement) => <tr key={entitlement.id}><td>{entitlement.plan_name}{entitlement.target_level ? ` · JLPT ${entitlement.target_level}` : ""}<small>{entitlement.plan_code}</small></td><td><span className="status-chip">{entitlement.status}</span></td><td>{dateTime(entitlement.starts_at)} – {dateTime(entitlement.ends_at)}</td><td>{entitlement.source_payment_submission_id ? <Link className="text-link" href={`/admin/payments/${entitlement.source_payment_submission_id}`}>{entitlement.source_payment_submission_id.slice(0, 8)}</Link> : "Manual or other source"}</td></tr>)}</tbody></table></div>}
         </PaperPanel>
       </ProductSection>
 
