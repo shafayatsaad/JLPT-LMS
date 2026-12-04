@@ -6,6 +6,7 @@ import { QuestionBankRowActions } from "@/components/admin/question-bank-row-act
 import { QuestionSetSectionReviewActions } from "@/components/admin/question-set-section-review-actions";
 import { QuestionSetSectionSubmitActions } from "@/components/admin/question-set-section-submit-actions";
 import { QuestionSetActions } from "@/components/admin/question-set-actions";
+import { QuestionSetPublishPanel, type LinkedExamFormSummary } from "@/components/admin/question-set-publish-panel";
 import { ExamSetListeningUpload } from "@/components/admin/exam-set-listening-upload";
 import { ReviewQueue, type ReviewQueueItem } from "@/components/admin/review-queue";
 import { SourcePacketFileActions } from "@/components/admin/source-packet-file-actions";
@@ -23,7 +24,7 @@ type Asset = {
 };
 type SetQuestion = {
   id: string; position: number; part_label: string; level: string; test_section_code: string; score_category_code: string;
-  item_type_code: string; difficulty_estimate: number | null; prompt: unknown; options: unknown; status: string;
+  item_type_code: string; difficulty_estimate: number | null; stimulus?: unknown; metadata?: Record<string, unknown> | null; prompt: unknown; options: unknown; status: string;
   authored_by: string; created_at: string; source_type: string; source_reference: string | null; rights_notes: string | null;
   answer_key: { correct_option_id: string; explanation: unknown; distractor_rationales: unknown } | null;
   tags: string[]; assets: Asset[];
@@ -84,7 +85,7 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
   const isReviewer = role === "reviewer" || isAdmin;
   const reviewRows: ReviewQueueItem[] = items.filter((item) => item.status === "needs_review").map((item) => ({
     id: item.id, level: item.level, test_section_code: item.test_section_code, score_category_code: item.score_category_code,
-    item_type_code: item.item_type_code, created_at: item.created_at, prompt: item.prompt, options: item.options,
+    item_type_code: item.item_type_code, created_at: item.created_at, stimulus: item.stimulus, metadata: item.metadata ?? {}, prompt: item.prompt, options: item.options,
     correct_option_id: item.answer_key?.correct_option_id ?? "", explanation: item.answer_key?.explanation ?? {},
     distractor_rationales: item.answer_key?.distractor_rationales ?? {}, source_type: item.source_type,
     source_reference: item.source_reference, rights_notes: item.rights_notes, authored_by: item.authored_by,
@@ -120,8 +121,15 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
     questionAssetPaths.length ? supabase.storage.from("jlpt-question-assets").createSignedUrls(questionAssetPaths, 600) : Promise.resolve({ data: [], error: null }),
     sourcePaths.length ? supabase.storage.from("jlpt-demo-source-materials").createSignedUrls(sourcePaths, 600) : Promise.resolve({ data: [], error: null }),
   ]);
-  const { data: directAudioRows } = await supabase.from("content_assets").select("id,file_name,media_type,duration_seconds,status,storage_path,created_at,uploaded_by,file_size_bytes")
-    .like("storage_path", `%/exam-audio/${set.id}/%`).like("media_type", "audio/%").order("created_at", { ascending: false }).limit(100);
+  const [{ data: directAudioRows }, { data: linkedFormRows }] = await Promise.all([
+    supabase.from("content_assets").select("id,file_name,media_type,duration_seconds,status,storage_path,created_at,uploaded_by,file_size_bytes")
+      .like("storage_path", `%/exam-audio/${set.id}/%`).like("media_type", "audio/%").order("created_at", { ascending: false }).limit(100),
+    supabase.from("exam_forms").select("id,form_code,version,status,access_tier,is_frozen,published_at")
+      .filter("manifest->>source_question_set_id", "eq", set.id)
+      .order("created_at", { ascending: false })
+      .limit(20),
+  ]);
+  const linkedForms = (linkedFormRows ?? []) as LinkedExamFormSummary[];
   const directAudio = ((directAudioRows ?? []) as DirectAudio[]).filter((asset) => asset.uploaded_by === user.id || role === "admin" || isReviewer);
   const directAudioSigned = directAudio.length ? await supabase.storage.from("jlpt-question-assets").createSignedUrls(directAudio.map((asset) => asset.storage_path), 600) : { data: [] };
   const directAudioUrlByPath = new Map((directAudioSigned.data ?? []).flatMap((row) => row.signedUrl ? [[row.path, row.signedUrl] as const] : []));
@@ -132,7 +140,16 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
   const sourcePacket = detail.source_packet;
   const draftQuestions = items.filter((item) => item.status === "draft").map((item) => ({ id: item.id, level: item.level, section: item.test_section_code }));
   const canManageQuestionFiles = role === "content_editor" || role === "admin";
-  const fullyVerified = items.length > 0 && items.every((item) => item.status === "approved" || item.status === "eligible_for_exam");
+  const approvedCount = items.filter((item) => item.status === "approved" || item.status === "eligible_for_exam").length;
+  const needsReviewCount = items.filter((item) => item.status === "needs_review").length;
+  const unconfirmedCount = items.filter((item) => item.source_type === "unconfirmed_reference").length;
+  const pendingSectionCodes = orderedGroups
+    .filter(([sectionCode, sectionItems]) =>
+      sectionItems.some((item) => item.status === "needs_review")
+      || sectionItems.some((item) => item.assets.some((asset) => asset.status === "needs_review"))
+      || (sectionCode.startsWith("listening") && directAudio.some((asset) => asset.status === "needs_review")))
+    .map(([sectionCode]) => sectionCode);
+  const fullyVerified = items.length > 0 && approvedCount === items.length;
 
   return (
     <ProductPage eyebrow={`Staff workspace · ${set.level}`} title={set.title} description="A complete question set with its original order, sections, attached media and review status." className="product-page--admin" navigation={<AdminNavigation activePath="/admin/questions" currentTitle="Question set" />}>
@@ -155,6 +172,21 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
             {detail.source_packet ? <p className="field-hint">{detail.source_packet.release_label} · {readable(detail.source_packet.rights_status)} rights status</p> : null}
           </details>
           {set.authoring_notes ? <div className="question-set-notes"><strong>Import and review notes</strong><p>{set.authoring_notes}</p></div> : null}
+          <QuestionSetPublishPanel
+            setId={set.id}
+            level={set.level}
+            isLegacy={set.is_legacy}
+            isArchived={Boolean(set.archived_at)}
+            isAdmin={isAdmin}
+            canManage={canEdit}
+            questionCount={items.length}
+            draftCount={draftQuestions.length}
+            needsReviewCount={needsReviewCount}
+            unconfirmedCount={unconfirmedCount}
+            approvedCount={approvedCount}
+            pendingSectionCodes={pendingSectionCodes}
+            linkedForms={linkedForms}
+          />
           <QuestionSetActions setId={set.id} title={set.title} notes={set.authoring_notes} sourcePacketId={set.source_packet_id} sourcePackets={(packetResult.data ?? []).filter((packet) => packet.level === set.level) as SourcePacketOption[]} canManage={canEdit} isArchived={Boolean(set.archived_at)} isLegacy={set.is_legacy} questionCount={items.length} status={setStatus} />
           {set.archived_at ? <p className="inline-notice">This set is archived. Its questions remain in the audit history.</p> : null}
         </PaperPanel>
@@ -189,8 +221,8 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
       <ProductSection title={`Question files · ${previewedQuestionAssets.length}`}>
         <PaperPanel className="data-panel">
           {previewedQuestionAssets.length ? <details className="question-set-file-folder">
-            <summary><span>Imported images and audio</span><strong>{previewedQuestionAssets.length} linked files</strong></summary>
-            <AssetLibrary rows={previewedQuestionAssets} userId={user.id} isAdmin={role === "admin"} canManage={canManageQuestionFiles} canReview={false} draftQuestions={draftQuestions} />
+            <summary><span>Imported images and audio</span><strong>{previewedQuestionAssets.length} linked files{previewedQuestionAssets.some((asset) => asset.status === "draft" || asset.status === "needs_review") ? ` · ${previewedQuestionAssets.filter((asset) => asset.status === "draft" || asset.status === "needs_review").length} pending` : " · all approved"}</strong></summary>
+            <AssetLibrary rows={previewedQuestionAssets} userId={user.id} isAdmin={role === "admin"} canManage={canManageQuestionFiles} canReview={isReviewer} setId={set.id} hidePerFileReview={true} draftQuestions={draftQuestions} />
           </details> : <div className="empty-state"><p>No image or audio files were attached to this set.</p>{canEdit ? <Link className="text-link" href="/admin/questions/new">Upload or replace files through Question Sets</Link> : null}</div>}
         </PaperPanel>
       </ProductSection>
@@ -251,7 +283,7 @@ export default async function AdminQuestionSetDetailPage({ params }: { params: P
         </div> : <PaperPanel><p>This set has no questions yet.</p></PaperPanel>}
       </ProductSection>
 
-      {fullyVerified ? <ProductSection title="Paper verification complete" className="product-section--tint"><PaperPanel><p className="question-set-verified" role="status">Every section has been approved. This question set is verified for exam assembly.</p></PaperPanel></ProductSection> : null}
+      {fullyVerified ? <ProductSection title="Paper verification complete" className="product-section--tint"><PaperPanel><p className="question-set-verified" role="status">{linkedForms.some((form) => form.status === "published" && form.is_frozen) ? "Every section is approved and a published exam form is live for students." : "Every section is approved. Use Student visibility & exam publishing in Set overview above (or Exam Forms) to publish this set to student accounts."}</p></PaperPanel></ProductSection> : null}
       {isReviewer && set.is_legacy && reviewRows.length ? <ProductSection title="Legacy question review" className="product-section--tint"><PaperPanel className="data-panel"><p>Legacy groups are not complete papers; review their individual questions here.</p><ReviewQueue rows={reviewRows} /></PaperPanel></ProductSection> : null}
     </ProductPage>
   );
