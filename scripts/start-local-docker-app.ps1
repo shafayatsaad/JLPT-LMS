@@ -8,6 +8,7 @@ $composeEnvFile = Join-Path $composeEnvDirectory "compose.env"
 $tunnelPidFile = Join-Path $composeEnvDirectory "cloudflared-remote.pid"
 $tunnelPathFile = Join-Path $composeEnvDirectory "cloudflared-remote.path"
 $restoreStaffMfaSql = Join-Path $PSScriptRoot "local-demo-restore-staff-mfa.sql"
+$demoSeedSql = Join-Path (Split-Path -Parent $PSScriptRoot) "supabase\seed.sql"
 $databaseContainer = "supabase_db_JLPT_LMS"
 
 function Stop-LocalDemoTunnel {
@@ -45,6 +46,24 @@ function Restore-LocalDemoStaffMfa {
   if ($sqlExitCode -ne 0) { throw "Could not restore the normal staff MFA database checks." }
 }
 
+function Initialize-LocalDemoSeedIfEmpty {
+  if (-not (Test-Path -LiteralPath $demoSeedSql)) { return }
+  $databaseRunning = & docker ps --filter "name=^/$databaseContainer$" --filter "status=running" --format "{{.ID}}"
+  if (-not $databaseRunning) { return }
+
+  $rowCount = (& docker exec $databaseContainer psql -tAc "SELECT ((SELECT count(*) FROM auth.users) + (SELECT count(*) FROM public.questions));" -U postgres -d postgres).Trim()
+  if ($LASTEXITCODE -ne 0) { throw "Could not inspect local demo database state." }
+  if ($rowCount -ne "0") { return }
+
+  Write-Host "Local demo database is empty; loading test profiles and sample data from supabase/seed.sql..."
+  & docker cp $demoSeedSql "${databaseContainer}:/tmp/jlpt-local-demo-seed.sql"
+  if ($LASTEXITCODE -ne 0) { throw "Could not stage supabase/seed.sql." }
+  & docker exec $databaseContainer psql -v ON_ERROR_STOP=1 -U postgres -d postgres -f /tmp/jlpt-local-demo-seed.sql
+  $seedExitCode = $LASTEXITCODE
+  & docker exec $databaseContainer rm -f /tmp/jlpt-local-demo-seed.sql *> $null
+  if ($seedExitCode -ne 0) { throw "Could not load local demo seed data." }
+}
+
 Push-Location $projectRoot
 try {
   if ($Stop) {
@@ -73,6 +92,7 @@ try {
   $ErrorActionPreference = $savedPreference
   if ($supabaseStartExitCode -ne 0) { throw "Supabase could not start. Check Docker Desktop." }
   Restore-LocalDemoStaffMfa
+  Initialize-LocalDemoSeedIfEmpty
 
   $ErrorActionPreference = "Continue"
   $statusLines = & $supabaseCli status --output env 2>$null
