@@ -17,6 +17,7 @@ const columns: [string, string][] = [
   ["Student Email", "student_email"],
   ["Plan Code", "plan_code"],
   ["Plan Name", "plan_name"],
+  ["Target Level", "target_level"],
   ["Expected Amount", "expected_amount"],
   ["Submitted Amount", "submitted_amount"],
   ["Currency", "currency"],
