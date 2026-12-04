@@ -13,6 +13,7 @@ type EntitlementRow = {
   plan_id: string;
   plan_code: string;
   plan_name: string;
+  target_level?: string | null;
   status: string;
   starts_at: string;
   ends_at: string;
@@ -67,9 +68,9 @@ export default async function AdminEntitlementsPage({ searchParams }: { searchPa
             </div>
             <button className="btn btn--secondary" type="submit">Filter access records</button>
           </form>
-          {error ? <p className="inline-notice">Entitlement records are unavailable. Confirm migration 024 and the administrator role.</p> : !rows.length ? <div className="empty-state"><p>No entitlement records match this view.</p></div> : <div className="table-scroll"><table><thead><tr><th>Learner</th><th>Plan</th><th>Status</th><th>Access period · UTC</th><th>Source</th></tr></thead><tbody>{rows.map((row) => <tr key={row.entitlement_id}>
+          {error ? <p className="inline-notice">Entitlement records are unavailable. Confirm migration 024 and the administrator role.</p> : !rows.length ? <div className="empty-state"><p>No entitlement records match this view.</p></div> : <div className="table-scroll"><table><thead><tr><th>Learner</th><th>Plan &amp; level</th><th>Status</th><th>Access period · UTC</th><th>Source</th></tr></thead><tbody>{rows.map((row) => <tr key={row.entitlement_id}>
             <td><Link className="text-link" href={`/admin/users/${row.user_id}`}>{row.learner_name || row.learner_email || row.user_id}</Link><small>{row.learner_email ?? "No email on record"} · <code>{row.user_id.slice(0, 8)}</code></small></td>
-            <td>{row.plan_name}<small>{row.plan_code}</small></td>
+            <td>{row.plan_name}{row.target_level ? ` · JLPT ${row.target_level}` : ""}<small>{row.plan_code}</small></td>
             <td><span className="status-chip">{row.status.replaceAll("_", " ")}</span></td>
             <td>{dateTime(row.starts_at)}<small>through {dateTime(row.ends_at)}</small></td>
             <td>{row.source_payment_submission_id ? row.user_id === user.id ? <span>Own request · reviewer self-check blocked</span> : <Link className="text-link" href={`/admin/payments/${row.source_payment_submission_id}`}>Payment {row.source_payment_submission_id.slice(0, 8)}</Link> : <span>Manual or other source</span>}</td>
