@@ -10,6 +10,7 @@ The importer accepts one question object, an array of question objects, or an ob
 
 ```json
 {
+  "schema_version": 2,
   "title": "N5 Mock Exam 001",
   "questions": [
     {
@@ -40,21 +41,24 @@ The importer accepts one question object, an array of question objects, or an ob
           "bn": "এই বাক্যে 山-এর পাঠ やま (ইয়ামা)।",
           "ja": "この文の「山」は「やま」と読みます。"
         },
-        "distractor_rationales": {
+        "option_explanations": {
           "en": {
-            "B": "川 means river and is read かわ.",
-            "C": "空 means sky and is read そら.",
-            "D": "森 means forest and is read もり."
+            "A": "Correct: 山 means mountain and is read やま here.",
+            "B": "Wrong: 川 means river and is read かわ.",
+            "C": "Wrong: 空 means sky and is read そら.",
+            "D": "Wrong: 森 means forest and is read もり."
           },
           "bn": {
-            "B": "川 অর্থ নদী; এর পাঠ かわ।",
-            "C": "空 অর্থ আকাশ; এর পাঠ そら।",
-            "D": "森 অর্থ বন; এর পাঠ もり।"
+            "A": "সঠিক: 山 অর্থ পাহাড়, এখানে পাঠ やま।",
+            "B": "ভুল: 川 অর্থ নদী; এর পাঠ かわ।",
+            "C": "ভুল: 空 অর্থ আকাশ; এর পাঠ そら।",
+            "D": "ভুল: 森 অর্থ বন; এর পাঠ もり।"
           },
           "ja": {
-            "B": "「川」は「かわ」と読みます。",
-            "C": "「空」は「そら」と読みます。",
-            "D": "「森」は「もり」と読みます。"
+            "A": "正解：「山」は「やま」と読みます。",
+            "B": "不正解：「川」は「かわ」と読みます。",
+            "C": "不正解：「空」は「そら」と読みます。",
+            "D": "不正解：「森」は「もり」と読みます。"
           }
         }
       },
@@ -69,9 +73,9 @@ The importer accepts one question object, an array of question objects, or an ob
 }
 ```
 
-`part_label` is optional. It groups question rows under the named part while preserving their manifest order. The `questions` array order is the set order. The example includes explanations in all three supported languages (`en`, `bn`, `ja`) and a rationale for every wrong option in each language. Provide those entries if learners should be able to switch explanation language and inspect why each distractor is wrong; the importer does not translate missing text. If a language entry is missing, review screens fall back to an available explanation. Explanations can be up to 3,000 characters each in the authoring editor.
+`part_label` is optional. It groups question rows under the named part while preserving their manifest order. The `questions` array order is the set order. The example includes explanations in all three supported languages (`en`, `bn`, `ja`) and a per-option explanation (`option_explanations`, or legacy `distractor_rationales`) for **every** option (`A`, `B`, `C`, `D` — both why the correct option is right and why each wrong option is wrong). After submitting an exam, students can click any option (`A`–`D`) on a question card to inspect why that option is correct or wrong. If a language entry is missing, review screens fall back to an available explanation. Explanations can be up to 3,000 characters each in the authoring editor.
 
-The correct-answer explanation explains the reasoning for the key. `distractor_rationales` is keyed first by language, then by the exact option IDs in `options`; leave out the correct option. For example, `distractor_rationales.en.B` explains why option B is wrong in English. The learner review can show a rationale for the learner's selected wrong answer; filling all distractors lets every option be explained. Explanations are shown after a completed attempt, not during a live exam. Language keys select the explanation text; prompt and option text should remain in the language used by the question paper.
+The correct-answer `explanation` explains the overall reasoning for the key. `option_explanations` (and `distractor_rationales`) is keyed first by language (`en`, `bn`, `ja`), then by the exact option IDs in `options` (`A`, `B`, `C`, `D`). For example, `option_explanations.en.A` explains why `A` is correct, and `option_explanations.en.B` explains why `B` is wrong. Both `option_explanations` and `distractor_rationales` are accepted on import and merged seamlessly. Explanations are shown after a completed attempt, not during a live exam. Language keys select the explanation text; prompt and option text should remain in the language used by the question paper.
 
 Prompt and option `content` values are arrays of rich-content blocks. Common blocks are `{ "type": "text", "text": "..." }`, `{ "type": "line_break" }`, `{ "type": "ruby", "base": "漢字", "reading": "かんじ" }`, and `{ "type": "blank" }`. `emphasis` blocks use a `content` or `text` value. Image or audio files should normally be attached using `assets`, rather than embedding a local path in a prompt block. Options may use `text` instead of `content` for plain text.
 
