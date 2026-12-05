@@ -42,7 +42,7 @@ export default async function ExamDetailsPage({ params }: { params: Promise<{ fo
           <p><LocalizedText messageKey="examDetails.version" values={{ version: form.version }} /></p>
           <p><LocalizedText messageKey="examDetails.behavior" /></p>
           <ExamPublicationInfo accessTier={form.access_tier} publishedAt={form.published_at} timeZone={timeZone} />
-          <StartExamButton examFormId={form.id} activeAttemptId={activeAttempt?.id ?? null} />
+          <StartExamButton examFormId={form.id} examLevel={form.level} activeAttemptId={activeAttempt?.id ?? null} />
           <p><Link className="text-link" href="/exams"><LocalizedText messageKey="examDetails.returnLibrary" /></Link></p>
         </PaperPanel>
       </ProductSection>
