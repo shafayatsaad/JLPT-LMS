@@ -7,7 +7,7 @@ import { MistakeReviewToggle } from "@/components/mistake-review-toggle";
 import { PaperPanel, ProductPage, ProductSection } from "@/components/product-page";
 import { requireSignedInUser } from "@/lib/auth";
 import type { JlptLevel } from "@/lib/jlpt-format";
-import { hasMistakeQuizPremium, loadMistakeQuizItems, type MistakeNotebookRow } from "@/lib/mistake-quiz-data";
+import { getEntitledMistakeQuizLevels, loadMistakeQuizItems, type MistakeNotebookRow } from "@/lib/mistake-quiz-data";
 import { contentText, localizedExplanation, optionText, type ExplanationLanguage } from "@/lib/question-review";
 
 export const metadata = { title: "Mistake notebook · JLPT practice" };
@@ -44,10 +44,11 @@ export default async function MistakesPage({ searchParams }: { searchParams: Pro
   const selectedType = queryValue(query.type).trim();
   const isQuiz = queryValue(query.mode) === "quiz";
   const requestedLanguage = queryValue(query.lang);
-  const [{ data: profile }, hasPremium] = await Promise.all([
+  const [{ data: profile }, entitledLevels] = await Promise.all([
     supabase.from("profiles").select("preferred_timezone,ui_language,explanation_language").eq("user_id", user.id).maybeSingle(),
-    isQuiz ? hasMistakeQuizPremium(supabase, user.id) : Promise.resolve(false),
+    isQuiz ? getEntitledMistakeQuizLevels(supabase, user.id) : Promise.resolve(new Set<JlptLevel>()),
   ]);
+  const hasPremium = isQuiz && (level ? entitledLevels.has(level) : entitledLevels.size > 0);
   const language: ExplanationLanguage = ["en", "bn", "ja"].includes(requestedLanguage) ? requestedLanguage as ExplanationLanguage : ["en", "bn", "ja"].includes(profile?.explanation_language ?? "") ? profile!.explanation_language as ExplanationLanguage : "en";
   const timezone = profile?.preferred_timezone ?? "Asia/Dhaka";
 
@@ -55,6 +56,7 @@ export default async function MistakesPage({ searchParams }: { searchParams: Pro
     const quizResult = hasPremium
       ? await loadMistakeQuizItems(supabase, {
           level,
+          allowedLevels: entitledLevels,
           tagSlug: selectedTag || null,
           itemTypeCode: selectedType || null,
           from: fromValue,
@@ -73,7 +75,7 @@ export default async function MistakesPage({ searchParams }: { searchParams: Pro
             <PaperPanel>
               <h2><LocalizedText messageKey="mistakes.quizPremiumTitle" /></h2>
               <p><LocalizedText messageKey="mistakes.quizPremiumBody" /></p>
-              <Link className="btn btn--primary" href="/pricing?next=%2Fmistakes%3Fmode%3Dquiz"><LocalizedText messageKey="mistakes.quizSeePlans" /> <ArrowUpRight size={15} aria-hidden="true" /></Link>
+              <Link className="btn btn--primary" href={`/pricing?${level ? `level=${level}&` : ""}next=${encodeURIComponent(level ? `/mistakes?mode=quiz&level=${level}` : "/mistakes?mode=quiz")}`}><LocalizedText messageKey="mistakes.quizSeePlans" /> <ArrowUpRight size={15} aria-hidden="true" /></Link>
               <span className="link-separator">·</span>
               <Link className="text-link" href="/mistakes"><LocalizedText messageKey="mistakes.backToNotebook" /></Link>
             </PaperPanel>
