@@ -29,13 +29,18 @@ export function QuestionAuthoringForm() {
   const [sectionCode, setSectionCode] = useState("vocabulary");
   const [categoryCode, setCategoryCode] = useState("language-knowledge-reading");
   const [itemTypeCode, setItemTypeCode] = useState("kanji-reading");
+  const [stimulusText, setStimulusText] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [grammarPoint, setGrammarPoint] = useState("");
+  const [transcriptJa, setTranscriptJa] = useState("");
+  const [transcriptEn, setTranscriptEn] = useState("");
+  const [transcriptBn, setTranscriptBn] = useState("");
   const [skillTags, setSkillTags] = useState("");
   const [options, setOptions] = useState(["", "", "", ""]);
   const [correctOption, setCorrectOption] = useState("A");
   const [explanationEn, setExplanationEn] = useState("");
-  const [explanationJa, setExplanationJa] = useState("");
   const [explanationBn, setExplanationBn] = useState("");
+  const [explanationJa, setExplanationJa] = useState("");
   const [rationales, setRationales] = useState<Record<"en" | "bn" | "ja", Record<string, string>>>({ en: {}, bn: {}, ja: {} });
   const [difficulty, setDifficulty] = useState("1");
   const [sourceType, setSourceType] = useState("original");
@@ -106,6 +111,15 @@ export function QuestionAuthoringForm() {
     setBusy(true);
     try {
     if (!questionId) {
+      const metadata: Record<string, unknown> = { schema_version: 3 };
+      if (grammarPoint.trim()) metadata.grammar_point = grammarPoint.trim();
+      const transcript = {
+        ...(transcriptEn.trim() ? { en: transcriptEn.trim() } : {}),
+        ...(transcriptBn.trim() ? { bn: transcriptBn.trim() } : {}),
+        ...(transcriptJa.trim() ? { ja: transcriptJa.trim() } : {}),
+      };
+      if (Object.keys(transcript).length) metadata.transcript = transcript;
+
       const { data, error: saveError } = await supabase.rpc("create_question_draft", {
         p_content_key: familyId.trim() || createClientUuid(),
         p_revision: Number(revision),
@@ -121,14 +135,16 @@ export function QuestionAuthoringForm() {
         p_correct_option_id: correctOption,
         p_explanation: {
           ...(explanationEn.trim() ? { en: explanationEn.trim() } : {}),
-          ...(explanationJa.trim() ? { ja: explanationJa.trim() } : {}),
           ...(explanationBn.trim() ? { bn: explanationBn.trim() } : {}),
+          ...(explanationJa.trim() ? { ja: explanationJa.trim() } : {}),
         },
         p_distractor_rationales: Object.fromEntries(Object.entries(rationales).map(([language, items]) => [language, Object.fromEntries(Object.entries(items).filter(([, value]) => value.trim()).map(([optionId, value]) => [optionId, value.trim()]))]).filter(([, items]) => Object.keys(items as Record<string, string>).length)),
         p_difficulty_estimate: Number(difficulty),
         p_source_type: sourceType,
         p_source_reference: sourceReference.trim() || null,
         p_rights_notes: rightsNotes.trim() || null,
+        p_stimulus: stimulusText.trim() ? [{ type: "text", text: stimulusText.trim() }] : null,
+        p_metadata: metadata,
       });
       if (saveError || !data) {
         setError(saveError?.message ?? "The draft could not be saved.");
@@ -179,7 +195,12 @@ export function QuestionAuthoringForm() {
     setSectionCode("vocabulary");
     setCategoryCode("language-knowledge-reading");
     setItemTypeCode("kanji-reading");
+    setStimulusText("");
     setPrompt("");
+    setGrammarPoint("");
+    setTranscriptEn("");
+    setTranscriptBn("");
+    setTranscriptJa("");
     setSkillTags("");
     setOptions(["", "", "", ""]);
     setCorrectOption("A");
@@ -210,6 +231,8 @@ export function QuestionAuthoringForm() {
         <label>Question type<select value={itemTypeCode} disabled={Boolean(questionId) || submitted} onChange={(event) => setItemTypeCode(event.target.value)}>{itemTypeOptions.map((type) => <option key={type.code} value={type.code}>{type.label}</option>)}</select></label>
       </div>
 
+      <label>Passage, dialogue, or scenario <span className="field-optional">Optional</span><textarea maxLength={4000} disabled={Boolean(questionId) || submitted} placeholder="Optional shared reading passage or scenario shown above the question." value={stimulusText} onChange={(event) => setStimulusText(event.target.value)} /></label>
+
       <label>Question prompt<textarea required maxLength={4000} disabled={Boolean(questionId) || submitted} placeholder="Enter the complete question as it should appear in the paper." value={prompt} onChange={(event) => setPrompt(event.target.value)} /><span className="field-hint">For a paper blank, type （　　　）. For ruby, shared passages, images, or structured formatting, use the manifest importer.</span></label>
 
       <label>Skill tags <span className="field-optional">Required · 1–8 tags</span><input required maxLength={240} disabled={submitted} value={skillTags} onChange={(event) => setSkillTags(event.target.value)} /><span className="field-hint">Comma-separated lowercase tags for practice and review filters, such as vocabulary, kanji-reading.</span></label>
@@ -223,30 +246,44 @@ export function QuestionAuthoringForm() {
 
       <section className="question-authoring-form__preview" aria-label="Live exam question preview">
         <header><span>Paper preview</span><small>Student view · answer key hidden</small></header>
+        {stimulusText.trim() ? <p lang="ja" className="question-draft-preview__stimulus">{stimulusText.trim()}</p> : null}
         <p lang="ja">{prompt.trim() || "Your complete question prompt will appear here."}</p>
         <ol type="A">{options.map((value, index) => <li key={optionIds[index]}><span aria-hidden="true">{optionIds[index]}</span>{value.trim() || `Enter answer option ${optionIds[index]}`}</li>)}</ol>
       </section>
 
-      <label>Answer explanation · English<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} placeholder="Why is this the correct answer?" value={explanationEn} onChange={(event) => setExplanationEn(event.target.value)} /><span className="field-hint">Required for a draft: add an explanation here or in Japanese/Bangla under the advanced details.</span></label>
-      <details className="question-authoring-form__advanced">
-        <summary>Explain each wrong option <span>Optional · shown in answer review</span></summary>
+      <div className="question-authoring-form__grid">
+        <label>Overall explanation · English<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} placeholder="Why is this the correct answer?" value={explanationEn} onChange={(event) => setExplanationEn(event.target.value)} /></label>
+        <label>Overall explanation · Bangla<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="bn" placeholder="কেন এই উত্তরটি সঠিক?" value={explanationBn} onChange={(event) => setExplanationBn(event.target.value)} /></label>
+        <label>Overall explanation · Japanese<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="ja" placeholder="なぜこれが正解か" value={explanationJa} onChange={(event) => setExplanationJa(event.target.value)} /></label>
+      </div>
+      <span className="field-hint">Add explanations in English, Bangla, and Japanese for the best student review experience (at least one language required).</span>
+
+      <details className="question-authoring-form__advanced" open>
+        <summary>Explain every option (A–D) in English, Bangla &amp; Japanese <span>Shown when students inspect each choice in review</span></summary>
         <div className="question-authoring-form__grid question-authoring-form__advanced-grid">
-          {optionIds.filter((optionId) => optionId !== correctOption).map((optionId) => <fieldset className="question-authoring-form__rights" key={optionId}>
-            <legend>Option {optionId}</legend>
-            <label>Why it is wrong · English<textarea maxLength={1000} disabled={submitted} value={rationales.en[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, en: { ...current.en, [optionId]: event.target.value } }))} /></label>
-            <label>Why it is wrong · Bangla<textarea maxLength={1000} disabled={submitted} lang="bn" value={rationales.bn[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, bn: { ...current.bn, [optionId]: event.target.value } }))} /></label>
-            <label>Why it is wrong · Japanese<textarea maxLength={1000} disabled={submitted} lang="ja" value={rationales.ja[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, ja: { ...current.ja, [optionId]: event.target.value } }))} /></label>
-          </fieldset>)}
+          {optionIds.map((optionId) => {
+            const isCorrectOption = optionId === correctOption;
+            return (
+              <fieldset className="question-authoring-form__rights" key={optionId}>
+                <legend>Option {optionId} · {isCorrectOption ? "Correct answer" : "Wrong option"}</legend>
+                <label>{isCorrectOption ? "Why it is correct · English" : "Why it is wrong · English"}<textarea maxLength={1000} disabled={Boolean(questionId) || submitted} value={rationales.en[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, en: { ...current.en, [optionId]: event.target.value } }))} /></label>
+                <label>{isCorrectOption ? "Why it is correct · Bangla" : "Why it is wrong · Bangla"}<textarea maxLength={1000} disabled={Boolean(questionId) || submitted} lang="bn" value={rationales.bn[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, bn: { ...current.bn, [optionId]: event.target.value } }))} /></label>
+                <label>{isCorrectOption ? "Why it is correct · Japanese" : "Why it is wrong · Japanese"}<textarea maxLength={1000} disabled={Boolean(questionId) || submitted} lang="ja" value={rationales.ja[optionId] ?? ""} onChange={(event) => setRationales((current) => ({ ...current, ja: { ...current.ja, [optionId]: event.target.value } }))} /></label>
+              </fieldset>
+            );
+          })}
         </div>
       </details>
       <details className="question-authoring-form__advanced">
-        <summary>More authoring details <span>Revision, explanations and rights</span></summary>
+        <summary>More authoring details <span>Revision, transcript, grammar notes and rights</span></summary>
         <div className="question-authoring-form__grid question-authoring-form__advanced-grid">
           <label>Question family UUID <span className="field-optional">Leave blank for a new question</span><input maxLength={36} disabled={Boolean(questionId) || submitted} placeholder="Existing family UUID for a new revision" value={familyId} onChange={(event) => setFamilyId(event.target.value)} /></label>
           <label>Revision<input required type="number" min="1" max="9999" disabled={Boolean(questionId) || submitted} value={revision} onChange={(event) => setRevision(event.target.value)} /></label>
           <label>Difficulty<select value={difficulty} disabled={Boolean(questionId) || submitted} onChange={(event) => setDifficulty(event.target.value)}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-          <label>Explanation · Japanese<textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="ja" value={explanationJa} onChange={(event) => setExplanationJa(event.target.value)} /></label>
-          <label>Explanation · Bangla <span className="field-optional">Optional</span><textarea maxLength={3000} disabled={Boolean(questionId) || submitted} lang="bn" value={explanationBn} onChange={(event) => setExplanationBn(event.target.value)} /></label>
+          <label>Grammar / study point <span className="field-optional">Optional</span><input maxLength={240} disabled={Boolean(questionId) || submitted} value={grammarPoint} onChange={(event) => setGrammarPoint(event.target.value)} placeholder="e.g. ～てみます / particle に" /></label>
+          <label>Audio / listening transcript · Japanese <span className="field-optional">Optional</span><textarea rows={2} maxLength={3000} disabled={Boolean(questionId) || submitted} lang="ja" value={transcriptJa} onChange={(event) => setTranscriptJa(event.target.value)} /></label>
+          <label>Audio transcript · English <span className="field-optional">Optional</span><textarea rows={2} maxLength={3000} disabled={Boolean(questionId) || submitted} value={transcriptEn} onChange={(event) => setTranscriptEn(event.target.value)} /></label>
+          <label>Audio transcript · Bangla <span className="field-optional">Optional</span><textarea rows={2} maxLength={3000} disabled={Boolean(questionId) || submitted} lang="bn" value={transcriptBn} onChange={(event) => setTranscriptBn(event.target.value)} /></label>
           <fieldset className="question-authoring-form__rights" disabled={Boolean(questionId) || submitted}>
             <legend>Source and usage rights</legend>
             <label>Source type<select value={sourceType} onChange={(event) => setSourceType(event.target.value)}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option><option value="unconfirmed_reference">Unconfirmed reference · draft only</option></select><span className="field-hint">Unconfirmed source material can be saved privately, but cannot enter review or be published.</span></label>
