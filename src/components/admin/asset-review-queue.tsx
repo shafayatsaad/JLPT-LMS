@@ -88,6 +88,30 @@ export function AssetReviewQueue({ rows }: { rows: AssetReviewItem[] }) {
   const visibleRows = rows.filter((row) => !reviewedIds.includes(row.id));
   if (!visibleRows.length) return <div className="empty-state"><p>No media assets are waiting for review.</p></div>;
 
+  async function approveAll() {
+    if (!visibleRows.length || busyId) return;
+    if (!window.confirm(`Approve all ${visibleRows.length} awaiting media assets together?`)) return;
+    const supabase = createSupabaseBrowserClient();
+    if (!supabase) {
+      setError("Supabase is not configured in this browser session.");
+      return;
+    }
+    setError("");
+    setBusyId("batch-all");
+    const ids = [...new Set(visibleRows.map((row) => row.id))];
+    const { error: reviewError } = await supabase.rpc("review_pending_content_assets", {
+      p_asset_ids: ids,
+      p_decision: "approved",
+      p_notes: null,
+    });
+    setBusyId("");
+    if (reviewError) setError(reviewError.message);
+    else {
+      setReviewedIds((current) => [...new Set([...current, ...ids])]);
+      router.refresh();
+    }
+  }
+
   return (
     <div className="asset-review-queue">
       {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
@@ -111,6 +135,17 @@ export function AssetReviewQueue({ rows }: { rows: AssetReviewItem[] }) {
           </div>
         </article>
       ))}
+      {visibleRows.length > 1 ? <div className="question-set-section-review">
+        <div className="question-set-section-review__intro">
+          <strong>{visibleRows.length} pending assets shown</strong>
+          <span>Review individual files above if any file needs to be returned, or approve all remaining files in one step.</span>
+        </div>
+        <div className="question-set-actions__buttons">
+          <button className="btn btn--primary" type="button" disabled={Boolean(busyId)} onClick={() => void approveAll()}>
+            {busyId === "batch-all" ? "Approving all…" : `Approve all awaiting assets (${visibleRows.length})`}
+          </button>
+        </div>
+      </div> : null}
     </div>
   );
 }
