@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { isSameOriginRequest, resolveRequestStepUpAccess } from "@/lib/auth-step-up";
 import { getBrowserStorageUrl } from "@/lib/supabase/storage-url";
 
 export const runtime = "nodejs";
@@ -26,6 +26,7 @@ function validUuid(value: string) {
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ messageId: string }> }) {
+  if (!isSameOriginRequest(request)) return json(403, { error: "support.attachmentError" });
   const { messageId } = await params;
   if (!validUuid(messageId)) return json(400, { error: "support.attachmentError" });
   const contentLength = Number(request.headers.get("content-length"));
