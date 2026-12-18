@@ -14,6 +14,7 @@ export type AdminPaymentQueueRow = {
   plan_name: string;
   plan_name_bn: string;
   plan_duration_days: number;
+  target_level?: string | null;
   expected_amount: number;
   amount: number;
   currency: string;
@@ -58,6 +59,7 @@ type PaymentDetail = {
   learner_email: string | null;
   account_created_at: string | null;
   account_banned_until: string | null;
+  target_level?: string | null;
   plan: Record<string, unknown>;
   expected_amount: number;
   submitted_amount: number;
@@ -299,7 +301,7 @@ export function PaymentReviewQueue({
     if (!detail) return;
     if (internalNote.trim().length < 5) { setError("Add an internal note of at least five characters for the audit record."); return; }
     if (action === "reject" && (messageEn.trim().length < 5 || messageBn.trim().length < 5)) { setError("Provide a safe learner message in both English and Bangla."); return; }
-    if (action === "approve" && !window.confirm(`Verify ${amount(detail.submitted_amount, detail.currency)} for ${detail.learner_email ?? detail.user_id}? This creates the premium entitlement${detail.cancellation_requested_at ? " and resolves the learner’s cancellation request because funds were received" : ""}.`)) return;
+    if (action === "approve" && !window.confirm(`Verify ${amount(detail.submitted_amount, detail.currency)} for ${detail.learner_email ?? detail.user_id} (JLPT ${detail.target_level ?? String(detail.plan.target_level ?? "N5")})? This creates the single-level premium entitlement${detail.cancellation_requested_at ? " and resolves the learner’s cancellation request because funds were received" : ""}.`)) return;
     if (action === "cancel" && !window.confirm("Confirm that no funds were received and close this payment request?")) return;
     const supabase = createSupabaseBrowserClient();
     if (!supabase) { setError("Supabase is not configured for this session."); return; }
@@ -332,9 +334,9 @@ export function PaymentReviewQueue({
         <button className="btn btn--secondary" type="submit" disabled={busy === "queue"}>{busy === "queue" ? "Loading…" : "Filter queue"}</button>
       </form> : null}
       {!detailOnly && !rows.length ? <div className="empty-state"><p>No payment requests match this view.</p></div> : null}
-      {!detailOnly && rows.length ? <div className="table-scroll"><table><thead><tr><th>Request / learner</th><th>Plan</th><th>Expected / paid</th><th>Sender · masked</th><th>Transaction</th><th>Submitted · age</th><th>Status</th><th></th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}>
+      {!detailOnly && rows.length ? <div className="table-scroll"><table><thead><tr><th>Request / learner</th><th>Plan &amp; level</th><th>Expected / paid</th><th>Sender · masked</th><th>Transaction</th><th>Submitted · age</th><th>Status</th><th></th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}>
         <td><code>{row.id.slice(0, 8)}</code><br />{row.learner_name || row.learner_email || row.user_id}<small>{row.learner_email}</small></td>
-        <td>{row.plan_name}<small>{row.plan_duration_days} days · {row.plan_code}</small></td>
+        <td>{row.plan_name}{row.target_level ? ` · JLPT ${row.target_level}` : ""}<small>{row.plan_duration_days} days · {row.plan_code}</small></td>
         <td>{amount(row.expected_amount, row.currency)}<small>Paid: {amount(row.amount, row.currency)}</small></td>
         <td>{row.sender_number_masked || "—"}<small>{row.cancellation_requested_at ? "Cancellation requested" : ""}</small></td>
         <td><code>{row.transaction_reference || "—"}</code></td>
@@ -347,7 +349,7 @@ export function PaymentReviewQueue({
       {detail ? <section className="payment-detail" aria-labelledby="payment-detail-heading">
         <div className="payment-detail__heading"><div><span className="product-small-label">Request {detail.id.slice(0, 8)}</span><h2 id="payment-detail-heading">{detail.learner_name || detail.learner_email || detail.user_id}</h2><p>{detail.learner_email} · Account {detail.user_id}</p></div><button className="auth-quiet-action" type="button" onClick={() => detailOnly ? router.push("/admin/payments") : setDetail(null)}>{detailOnly ? "Back to queue" : "Close"}</button></div>
         <div className="payment-detail__grid">
-          <div><strong>Plan snapshot</strong><p>{String(detail.plan.name ?? "Plan")} · {String(detail.plan.duration_days ?? "?")} days</p><p>Expected {amount(detail.expected_amount, detail.currency)} · paid {amount(detail.submitted_amount, detail.currency)}</p></div>
+          <div><strong>Plan &amp; JLPT level</strong><p>{String(detail.plan.name ?? "Plan")} · JLPT {detail.target_level ?? String(detail.plan.target_level ?? "—")} · {String(detail.plan.duration_days ?? "?")} days</p><p>Expected {amount(detail.expected_amount, detail.currency)} · paid {amount(detail.submitted_amount, detail.currency)}</p></div>
           <div><strong>Sender</strong><p>{detail.sender_name || "—"}</p><p>{detail.sender_number || "Not supplied"}</p>{!detail.sender_number_revealed ? <button className="text-button" type="button" disabled={Boolean(busy)} onClick={() => void loadDetail(detail.id, true)}>Reveal sender number · audit access</button> : <small>Number reveal logged to the admin audit.</small>}</div>
           <div><strong>Transaction</strong><p>{detail.provider} · {detail.payment_method}</p><p>TrxID: <code>{detail.transaction_reference || "—"}</code></p><p>Reference: {detail.reference_number || "—"}</p><p>Payment date: {dateTime(detail.payment_at)}</p></div>
           <div><strong>Request and current access</strong><p>Submitted {dateTime(rows.find((row) => row.id === detail.id)?.submitted_at)}</p><p>Previous requests: {detail.previous_request_count}</p><p>{detail.active_entitlement ? `Active until ${dateTime(String(detail.active_entitlement.ends_at))}` : "No active entitlement"}</p><p>{detail.cancellation_requested_at ? `Cancellation requested ${dateTime(detail.cancellation_requested_at)}` : "No open cancellation request"}</p>{detail.cancellation_resolution_note && !detail.cancelled_at ? <p>Cancellation request resolution: {detail.cancellation_resolution_note}</p> : null}</div>
