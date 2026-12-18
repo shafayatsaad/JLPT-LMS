@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { isSameOriginRequest, resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { isPhoneVerificationRequired } from "@/lib/auth-security";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,7 @@ function identifyImage(bytes: Uint8Array) {
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ paymentId: string }> }) {
+  if (!isSameOriginRequest(request)) return json(403, { error: "payment.receiptUploadFailed" });
   const { paymentId } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(paymentId)) {
     return json(400, { error: "payment.receiptUploadFailed" });
@@ -40,6 +42,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ pay
   const stepUp = await resolveRequestStepUpAccess(supabase);
   if (stepUp === "required") return json(428, { error: "auth.stepUpRequired" });
   if (stepUp === "unavailable") return json(503, { error: "auth.stepUpUnavailable" });
+  if (isPhoneVerificationRequired() && (!user.phone || !user.phone_confirmed_at)) {
+    return json(403, { error: "auth.phoneVerificationRequired" });
+  }
 
   let form: FormData;
   try { form = await request.formData(); }
