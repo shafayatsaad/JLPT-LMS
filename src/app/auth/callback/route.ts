@@ -1,18 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { isPhoneVerificationRequired, safeNextPath } from "@/lib/auth-security";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import { getSupabaseAuthCookieName, getSupabaseServerUrl } from "@/lib/supabase/server-config";
-
-function safeNext(value: string | null) {
-  return value?.startsWith("/") && !value.startsWith("//") && !value.includes("\\")
-    ? value
-    : "/dashboard";
-}
 
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
-  const next = safeNext(url.searchParams.get("next"));
+  const next = safeNextPath(url.searchParams.get("next"), "/dashboard");
 
   if (url.searchParams.has("error") || url.searchParams.has("error_code")) {
     return NextResponse.redirect(new URL("/auth/login?notice=oauth-cancelled", request.url));
@@ -51,7 +46,14 @@ export async function GET(request: NextRequest) {
   const errorPath = next === "/auth/update-password"
     ? "/auth/login?notice=verification-failed"
     : "/auth/login?notice=oauth-session-failed";
-  const response = NextResponse.redirect(new URL(error ? errorPath : next, request.url));
+  const needsPhoneVerification = !error
+    && authData.user
+    && isPhoneVerificationRequired()
+    && (!authData.user.phone || !authData.user.phone_confirmed_at);
+  const successPath = needsPhoneVerification
+    ? `/auth/phone?next=${encodeURIComponent(next)}`
+    : next;
+  const response = NextResponse.redirect(new URL(error ? errorPath : successPath, request.url));
 
   for (const { name, value, options } of pendingCookies) {
     response.cookies.set(name, value, options);
