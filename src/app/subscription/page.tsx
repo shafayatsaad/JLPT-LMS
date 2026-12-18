@@ -24,8 +24,8 @@ export default async function SubscriptionPage() {
   }
 
   const [{ data: entitlements, error }, { data: payments, error: paymentError }, { data: profile }] = await Promise.all([
-    supabase.from("user_entitlements").select("status,starts_at,ends_at,plan_id").eq("user_id", user.id).order("ends_at", { ascending: false }).limit(20),
-    supabase.from("payment_submissions").select("id,provider,payment_method,amount,currency,status,submitted_at,plan_snapshot,cancellation_requested_at,cancelled_at,transaction_reference,receipt_uploaded_at").eq("user_id", user.id).order("submitted_at", { ascending: false }).limit(50),
+    supabase.from("user_entitlements").select("status,starts_at,ends_at,plan_id,target_level").eq("user_id", user.id).order("ends_at", { ascending: false }).limit(20),
+    supabase.from("payment_submissions").select("id,provider,payment_method,amount,currency,status,submitted_at,target_level,plan_snapshot,cancellation_requested_at,cancelled_at,transaction_reference,receipt_uploaded_at").eq("user_id", user.id).order("submitted_at", { ascending: false }).limit(50),
     supabase.from("profiles").select("preferred_timezone").eq("user_id", user.id).maybeSingle(),
   ]);
   const timeZone = profile?.preferred_timezone || "UTC";
