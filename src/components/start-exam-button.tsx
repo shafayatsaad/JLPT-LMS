@@ -7,7 +7,15 @@ import { useLocale } from "@/components/i18n/locale-provider";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
 
-export function StartExamButton({ examFormId, activeAttemptId }: { examFormId: string; activeAttemptId?: string | null }) {
+export function StartExamButton({
+  examFormId,
+  examLevel,
+  activeAttemptId,
+}: {
+  examFormId: string;
+  examLevel?: string;
+  activeAttemptId?: string | null;
+}) {
   const router = useRouter();
   const { t } = useLocale();
   const [busy, setBusy] = useState(false);
@@ -43,7 +51,11 @@ export function StartExamButton({ examFormId, activeAttemptId }: { examFormId: s
       const requiresPremium = message.includes("Premium access");
       setPremiumRequired(requiresPremium);
       if (requiresPremium) {
-        setError(t("examDetails.premiumRequired"));
+        setError(
+          examLevel
+            ? t("examDetails.premiumRequiredLevel", { level: examLevel })
+            : t("examDetails.premiumRequired"),
+        );
       } else if (/listening section has no approved full recording|full recording needs a verified duration/i.test(message)) {
         setError(t("examDetails.audioNotReady"));
       } else if (/answer key|question image or audio asset|blueprint|section timing|section duration/i.test(message)) {
@@ -58,5 +70,21 @@ export function StartExamButton({ examFormId, activeAttemptId }: { examFormId: s
     router.push(`/attempts/${data}`);
   }
 
-  return <div className="start-exam-action"><button className="btn btn--primary" type="button" disabled={busy} onClick={() => void start()}>{busy ? t("examDetails.preparing") : activeAttemptId ? t("examDetails.continue") : t("examDetails.start")}<ArrowUpRight size={15} aria-hidden="true" /></button>{error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}{premiumRequired ? <a className="btn btn--secondary" href={`/pricing?next=${encodeURIComponent(`/exams/${examFormId}`)}`}>Choose a plan and unlock this mock <ArrowUpRight size={15} aria-hidden="true" /></a> : null}</div>;
+  const upgradeHref = `/pricing?${examLevel ? `level=${encodeURIComponent(examLevel)}&` : ""}next=${encodeURIComponent(`/exams/${examFormId}`)}`;
+
+  return (
+    <div className="start-exam-action">
+      <button className="btn btn--primary" type="button" disabled={busy} onClick={() => void start()}>
+        {busy ? t("examDetails.preparing") : activeAttemptId ? t("examDetails.continue") : t("examDetails.start")}
+        <ArrowUpRight size={15} aria-hidden="true" />
+      </button>
+      {error ? <p className="form-message form-message--error" role="alert">{error}</p> : null}
+      {premiumRequired ? (
+        <a className="btn btn--secondary" href={upgradeHref}>
+          {examLevel ? t("examDetails.unlockLevelCta", { level: examLevel }) : "Choose a plan and unlock this mock"}
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+      ) : null}
+    </div>
+  );
 }
