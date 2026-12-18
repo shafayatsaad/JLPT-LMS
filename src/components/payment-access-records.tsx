@@ -14,7 +14,8 @@ type PaymentRow = {
   currency: string;
   status: string;
   submitted_at: string;
-  plan_snapshot?: { name?: string; name_bn?: string } | null;
+  target_level?: string | null;
+  plan_snapshot?: { name?: string; name_bn?: string; target_level?: string } | null;
   transaction_reference?: string | null;
   cancellation_requested_at?: string | null;
   cancelled_at?: string | null;
@@ -23,6 +24,7 @@ type PaymentRow = {
 
 type EntitlementRow = {
   plan_id: string;
+  target_level?: string | null;
   status: string;
   starts_at: string;
   ends_at: string;
@@ -99,10 +101,14 @@ export function PaymentHistoryTable({ payments, timeZone }: { payments: PaymentR
           const provider = payment.provider.toLowerCase() === "bkash" ? "bKash" : payment.provider;
           const cancelled = Boolean(payment.cancelled_at);
           const canRequestCancellation = !cancelled && !payment.cancellation_requested_at && (payment.status === "pending" || payment.status === "needs_review");
+          const paymentLevel = payment.target_level ?? payment.plan_snapshot?.target_level ?? null;
           return (
             <tr key={payment.id}>
               <td>{localizeDate(payment.submitted_at, language, timeZone)}</td>
-              <td>{language === "bn" ? payment.plan_snapshot?.name_bn || payment.plan_snapshot?.name || "—" : payment.plan_snapshot?.name || "—"}</td>
+              <td>
+                {language === "bn" ? payment.plan_snapshot?.name_bn || payment.plan_snapshot?.name || "—" : payment.plan_snapshot?.name || "—"}
+                {paymentLevel ? <small className="payment-level-tag">JLPT {paymentLevel}</small> : null}
+              </td>
               <td>{provider} · {method}</td>
               <td>{localizeAmount(payment.amount, payment.currency, language)}</td>
               <td><span className="status-chip">{cancelled ? t("payment.cancelComplete") : statusKey ? t(statusKey) : payment.status.replaceAll("_", " ")}</span>{payment.receipt_uploaded_at ? <small className="payment-cancel-note">{t("payment.receiptAttachedShort")}</small> : null}{payment.cancellation_requested_at && !cancelled ? <small className="payment-cancel-note">{t("payment.cancelRequested")} · {t("payment.cancelExplainer")}</small> : null}</td>
@@ -122,9 +128,12 @@ export function EntitlementRecords({ entitlements, timeZone }: { entitlements: E
       {entitlements.map((item, index) => {
         const statusKey = entitlementStatusKey(item.status);
         return (
-          <li key={`${item.plan_id}-${index}`}>
+          <li key={`${item.plan_id}-${item.target_level ?? "lvl"}-${index}`}>
             <span>
-              <strong>{statusKey ? t(statusKey) : item.status.replaceAll("_", " ")}</strong>
+              <strong>
+                {statusKey ? t(statusKey) : item.status.replaceAll("_", " ")}
+                {item.target_level ? ` · JLPT ${item.target_level}` : ""}
+              </strong>
               <small>{t("subscription.planReference", { reference: item.plan_id.slice(0, 8) })}</small>
             </span>
             <span>{localizeDate(item.starts_at, language, timeZone)} – {localizeDate(item.ends_at, language, timeZone)}</span>
