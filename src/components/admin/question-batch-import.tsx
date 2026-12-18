@@ -6,6 +6,13 @@ import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createClientUuid } from "@/lib/client-uuid";
 import { normalizeItemTypeCode } from "@/lib/jlpt-format";
+import {
+  getQuestionExplanationCoverage,
+  mergeOptionExplanations,
+  normalizeLocalizedTextMap,
+  resolveScoreCategoryForLevel,
+  resolveSectionCodeForLevel,
+} from "@/features/content/question-schema";
 
 type ImportAsset = { file: string; purpose: "question_audio" | "question_image" | "stimulus_audio" | "stimulus_image"; media_type?: string };
 type ImportQuestion = {
@@ -16,6 +23,8 @@ type ImportQuestion = {
   score_category_code: string;
   item_type_code: string;
   difficulty_estimate: number | null;
+  stimulus: unknown[] | null;
+  metadata: Record<string, unknown>;
   prompt: unknown[];
   options: { id: string; content?: unknown; text?: unknown }[];
   tags: string[];
@@ -59,7 +68,13 @@ function normalizeImport(input: unknown): ImportQuestion[] {
     const cleanOptions = options.map((option) => {
       const optionObject = objectValue(option);
       if (!optionObject || typeof optionObject.id !== "string" || !("content" in optionObject || "text" in optionObject)) throw new Error(`Item ${index + 1} has an option without an ID and content.`);
-      return { id: optionObject.id, content: optionObject.content, text: optionObject.text };
+      return {
+        id: optionObject.id,
+        content: optionObject.content,
+        text: optionObject.text,
+        explanation: optionObject.explanation,
+        explanations: optionObject.explanations,
+      };
     });
     if (new Set(cleanOptions.map((option) => option.id)).size !== cleanOptions.length || !cleanOptions.some((option) => option.id === answerKey.correct_option_id)) throw new Error(`Item ${index + 1} has duplicate option IDs or an answer key that does not match an option.`);
     if (!("explanation" in answerKey) || !["N1", "N2", "N3", "N4", "N5"].includes(level)) throw new Error(`Item ${index + 1} needs a supported JLPT level and explanation.`);
@@ -86,18 +101,55 @@ function normalizeImport(input: unknown): ImportQuestion[] {
       if (!file || file.startsWith("/") || file.split("/").some((part) => part === ".." || part === ".") || !["question_audio", "question_image", "stimulus_audio", "stimulus_image"].includes(purpose)) throw new Error(`Item ${index + 1} has an invalid asset file or purpose.`);
       return { file, purpose: purpose as ImportAsset["purpose"], media_type: typeof asset?.media_type === "string" ? asset.media_type : undefined };
     });
+    const typedLevel = level as ImportQuestion["level"];
+    const itemTypeCode = normalizeItemTypeCode(String(question.item_type_code ?? ""));
+    const resolvedSectionCode = resolveSectionCodeForLevel(typedLevel, String(question.test_section_code ?? ""));
+    const resolvedScoreCategory = resolveScoreCategoryForLevel(
+      typedLevel,
+      String(question.score_category_code ?? ""),
+      resolvedSectionCode,
+      itemTypeCode,
+    );
+    const rawStimulus = question.stimulus ?? record.stimulus;
+    const stimulusObject = objectValue(rawStimulus);
+    const stimulus = Array.isArray(rawStimulus) && rawStimulus.length
+      ? rawStimulus
+      : stimulusObject && Array.isArray(stimulusObject.content) && stimulusObject.content.length
+        ? stimulusObject.content
+        : typeof rawStimulus === "string" && rawStimulus.trim()
+          ? [{ type: "text", text: rawStimulus.trim() }]
+          : null;
+    const rawMetadata = objectValue(question.metadata ?? record.metadata) ?? {};
+    const transcriptRaw = rawMetadata.transcript ?? rawMetadata.audio_transcript ?? record.transcript;
+    const metadata: Record<string, unknown> = {
+      schema_version: 3,
+      ...rawMetadata,
+      ...(transcriptRaw ? { transcript: normalizeLocalizedTextMap(transcriptRaw) } : {}),
+    };
+    const normalizedExplanation = normalizeLocalizedTextMap(answerKey.explanation);
     return {
       content_key: uuidPattern.test(contentKey) ? contentKey : createClientUuid(),
       revision: Number(question.revision ?? 1),
-      level: level as ImportQuestion["level"],
-      test_section_code: String(question.test_section_code ?? ""),
-      score_category_code: String(question.score_category_code ?? ""),
-      item_type_code: normalizeItemTypeCode(String(question.item_type_code ?? "")),
+      level: typedLevel,
+      test_section_code: resolvedSectionCode,
+      score_category_code: resolvedScoreCategory,
+      item_type_code: itemTypeCode,
       difficulty_estimate: difficulty,
+      stimulus,
+      metadata,
       prompt,
-      options: cleanOptions,
+      options: cleanOptions.map(({ id, content, text }) => ({ id, content, text })),
       tags,
-      answer_key: { correct_option_id: String(answerKey.correct_option_id ?? ""), explanation: objectValue(answerKey.explanation) ?? {}, distractor_rationales: objectValue(answerKey.distractor_rationales) ?? {} },
+      answer_key: {
+        correct_option_id: String(answerKey.correct_option_id ?? ""),
+        explanation: normalizedExplanation,
+        distractor_rationales: mergeOptionExplanations(
+          answerKey.distractor_rationales,
+          answerKey.option_explanations,
+          cleanOptions.map((option) => option.id),
+          cleanOptions,
+        ),
+      },
       source_type: sourceType,
       source_reference: sourceReference,
       rights_notes: rightsNotes,
@@ -224,8 +276,19 @@ function tableRowToQuestion(row: Record<string, unknown>, rowNumber: number) {
   const prompt = parseJsonCell(row.prompt_json, "prompt_json");
   const options = parseJsonCell(row.options_json, "options_json");
   const tags = parseJsonCell(row.tags_json, "tags_json");
-  const explanation = parseJsonCell(row.explanation_json, "explanation_json");
+  const explanationFromJson = row.explanation_json
+    ? parseJsonCell(row.explanation_json, "explanation_json", {})
+    : {};
+  const explanation = {
+    ...(objectValue(explanationFromJson) ?? {}),
+    ...(read("explanation_en") ? { en: read("explanation_en") } : {}),
+    ...(read("explanation_bn") ? { bn: read("explanation_bn") } : {}),
+    ...(read("explanation_ja") ? { ja: read("explanation_ja") } : {}),
+  };
   const distractors = parseJsonCell(row.distractor_rationales_json, "distractor_rationales_json", {});
+  const optionExplanations = parseJsonCell(row.option_explanations_json, "option_explanations_json", {});
+  const stimulus = row.stimulus_json ? parseJsonCell(row.stimulus_json, "stimulus_json", null) : null;
+  const metadata = row.metadata_json ? parseJsonCell(row.metadata_json, "metadata_json", {}) : {};
   const assets = parseJsonCell(row.assets_json, "assets_json", []);
   if (!Array.isArray(prompt) || !Array.isArray(options) || !Array.isArray(tags) || !Array.isArray(assets)) {
     throw new Error(`Spreadsheet row ${rowNumber} must use JSON arrays for prompt_json, options_json, tags_json, and assets_json.`);
@@ -245,6 +308,8 @@ function tableRowToQuestion(row: Record<string, unknown>, rowNumber: number) {
       score_category_code: read("score_category_code"),
       item_type_code: read("item_type_code"),
       difficulty_estimate: difficulty,
+      ...(stimulus ? { stimulus } : {}),
+      metadata,
       prompt,
       options,
     },
@@ -252,6 +317,7 @@ function tableRowToQuestion(row: Record<string, unknown>, rowNumber: number) {
       correct_option_id: read("correct_option_id"),
       explanation,
       distractor_rationales: distractors,
+      option_explanations: optionExplanations,
     },
   };
 }
@@ -362,7 +428,14 @@ async function parseSourceQuestionPackage(files: File[], structuredFiles: File[]
     const entries = itemsFromJson(root);
     const sectionTag = sectionFile.name.toLowerCase();
     const sectionCode = sectionTag === "vocabulary" ? "vocabulary" : sectionTag === "listening" ? "listening" : "grammar-reading";
-    const scoreCategory = sectionTag === "listening" ? "listening" : "language-knowledge-reading";
+    const readingItemTypes = new Set([
+      "short_passages",
+      "mid_size_passages",
+      "long_passages",
+      "integrated_comprehension",
+      "thematic_comprehension",
+      "information_retrieval",
+    ]);
     for (const [rowIndex, raw] of entries.entries()) {
       const source = objectValue(raw);
       if (!source) throw new Error(`${sectionFile.file.name} item ${rowIndex + 1} must be an object.`);
@@ -374,16 +447,33 @@ async function parseSourceQuestionPackage(files: File[], structuredFiles: File[]
       const optionsRecord = objectValue(source.options);
       if (!optionsRecord) throw new Error(`${id} has no answer options.`);
       const options = Object.entries(optionsRecord).map(([optionId, text]) => ({ id: optionId, content: [{ type: "text", text: String(text) }] }));
-      const rawPrompt = [displayText(source.scenario), displayText(source.passage_text), displayText(source.prompt)].filter(Boolean).join("\n\n");
+      const stimulusText = [displayText(source.scenario), displayText(source.passage_text)].filter(Boolean).join("\n\n");
+      const rawPrompt = displayText(source.prompt) || stimulusText;
       if (sectionTag === "listening" && typeof source.audio_filename === "string") referencedListeningFiles.push(source.audio_filename);
+      const levelUpper = String(source.difficulty_target ?? "N5").toUpperCase();
+      const normalizedItemType = normalizeItemTypeCode(String(source.question_type ?? sectionTag));
+      const scoreCategory = sectionTag === "listening"
+        ? "listening"
+        : levelUpper === "N1" || levelUpper === "N2" || levelUpper === "N3"
+          ? readingItemTypes.has(normalizedItemType) ? "reading" : "language-knowledge"
+          : "language-knowledge-reading";
+      const resolvedSectionCode = levelUpper === "N1" || levelUpper === "N2"
+        ? sectionTag === "listening" ? "listening" : "language-knowledge-reading"
+        : sectionCode;
       converted.push({
         question: {
           content_key: "",
           revision: 1,
-          level: String(source.difficulty_target ?? "N5").toUpperCase(),
-          test_section_code: sectionCode,
+          level: levelUpper,
+          test_section_code: resolvedSectionCode,
           score_category_code: scoreCategory,
-          item_type_code: normalizeItemTypeCode(String(source.question_type ?? sectionTag)),
+          item_type_code: normalizedItemType,
+          ...(stimulusText && displayText(source.prompt) ? { stimulus: [{ type: "text", text: stimulusText }] } : {}),
+          metadata: {
+            schema_version: 3,
+            ...(source.grammar_point ? { grammar_point: String(source.grammar_point) } : {}),
+            ...(source.transcript ? { transcript: normalizeLocalizedTextMap(source.transcript) } : {}),
+          },
           prompt: [{ type: "text", text: rawPrompt }],
           options,
         },
@@ -391,10 +481,12 @@ async function parseSourceQuestionPackage(files: File[], structuredFiles: File[]
         answer_key: {
           correct_option_id: correctChoice,
           explanation: {
-            en: String(explanation?.Explanation_EN ?? "").trim(),
-            bn: String(explanation?.Explanation_BN ?? "").trim(),
+            en: String(explanation?.Explanation_EN ?? explanation?.Explanation_ENG ?? "").trim(),
+            bn: String(explanation?.Explanation_BN ?? explanation?.Explanation_BAN ?? "").trim(),
+            ja: String(explanation?.Explanation_JA ?? explanation?.Explanation_JP ?? "").trim(),
           },
-          distractor_rationales: { summary: String(explanation?.Why_distractors_wrong ?? "").trim() },
+          option_explanations: explanation?.option_explanations ?? explanation?.Option_explanations,
+          distractor_rationales: explanation?.distractor_rationales ?? { summary: String(explanation?.Why_distractors_wrong ?? "").trim() },
         },
         source_type: "original",
         source_reference: sectionFile.file.name,
@@ -465,7 +557,19 @@ export function QuestionBatchImport() {
       const parsedRoot = manifest ? objectValue(await readStructuredFile(manifest)) : null;
       setQuestions(normalized); setFiles(selected); setFileName(sourcePackage?.fileName ?? manifest?.name ?? "Question package");
       setSetTitle(sourcePackage?.title || String(parsedRoot?.title ?? parsedRoot?.set_title ?? "").trim() || normalizedTitle(manifest?.name ?? "Question set"));
-      setPackageWarnings(sourcePackage?.warnings ?? []);
+      const incompleteExplanations = normalized.filter((item) => {
+        const cov = getQuestionExplanationCoverage({
+          optionIds: item.options.map((option) => option.id),
+          explanation: item.answer_key.explanation,
+          distractorRationales: item.answer_key.distractor_rationales,
+        });
+        return !cov.hasAllOptionsInAllLanguages;
+      }).length;
+      const warnings = [...(sourcePackage?.warnings ?? [])];
+      if (incompleteExplanations > 0) {
+        warnings.push(`${incompleteExplanations} question${incompleteExplanations === 1 ? "" : "s"} in this package can still be enriched with full EN / BN / JA per-option explanations before approval.`);
+      }
+      setPackageWarnings(warnings);
       const assetCount = normalized.reduce((count, question) => count + question.assets.length, 0);
       const listeningCount = standaloneListeningFiles(selected, normalized).length;
       const sections = new Map<string, number>();
