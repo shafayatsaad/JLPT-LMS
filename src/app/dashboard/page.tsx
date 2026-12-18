@@ -31,7 +31,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     supabase.from("profiles").select("display_name,target_level,ui_language,preferred_timezone").eq("user_id", user.id).maybeSingle(),
     supabase.from("exam_attempts").select("id,level,status,created_at,submitted_at").eq("user_id", user.id).order("created_at", { ascending: false }).limit(10),
     supabase.from("exam_forms").select("id,level,form_code,access_tier").eq("status", "published").order("created_at", { ascending: false }).limit(50),
-    supabase.from("user_entitlements").select("status,starts_at,ends_at").eq("user_id", user.id).limit(20),
+    supabase.from("user_entitlements").select("status,starts_at,ends_at,target_level").eq("user_id", user.id).limit(20),
     supabase.rpc("claim_welcome_message"),
     supabase.rpc("get_my_mistake_notebook", {
       p_level: null,
@@ -57,14 +57,18 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const language = profile?.ui_language === "bn" ? "bn-BD" : "en";
   const timeZone = profile?.preferred_timezone ?? "Asia/Dhaka";
   const stateKey: Record<string, MessageKey> = { submitted: "common.submitted", expired: "common.expired" };
-  // Entitlement eligibility is calculated on the server at request time.
+  // Entitlement eligibility is calculated on the server at request time per JLPT level.
   // eslint-disable-next-line react-hooks/purity -- Wall-clock time is required for access windows.
   const now = Date.now();
-  const hasPremiumAccess = (entitlements ?? []).some((item) => item.status === "active" && Date.parse(item.starts_at) <= now && Date.parse(item.ends_at) > now);
+  const activeEntitledLevels = new Set(
+    (entitlements ?? [])
+      .filter((item) => item.status === "active" && item.target_level && Date.parse(item.starts_at) <= now && Date.parse(item.ends_at) > now)
+      .map((item) => item.target_level as string),
+  );
   const availableByLevel = levels.flatMap((level) => {
     const levelForms = (learnerForms ?? []).filter((form) => form.level === level);
     if (!levelForms.length) return [];
-    const eligible = levelForms.filter((form) => form.access_tier === "free" || hasPremiumAccess).length;
+    const eligible = levelForms.filter((form) => form.access_tier === "free" || activeEntitledLevels.has(form.level)).length;
     return [{ level, total: levelForms.length, eligible }];
   });
 
