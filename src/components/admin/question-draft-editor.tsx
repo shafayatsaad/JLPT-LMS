@@ -13,6 +13,8 @@ type EditableQuestionDraft = {
   test_section_code: string;
   score_category_code: string;
   item_type_code: string;
+  stimulus?: unknown;
+  metadata?: Record<string, unknown> | null;
   prompt: unknown;
   options: unknown;
   difficulty_estimate: number | null;
@@ -161,6 +163,15 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [
   const [section, setSection] = useState(question.test_section_code);
   const [category, setCategory] = useState(question.score_category_code);
   const [itemType, setItemType] = useState(question.item_type_code);
+  const [stimulusText, setStimulusText] = useState(() => question.stimulus ? textOf(question.stimulus) : "");
+  const originalMetadata = recordOf(question.metadata);
+  const originalTranscript = recordOf(originalMetadata.transcript);
+  const [grammarPoint, setGrammarPoint] = useState(languageValue(originalMetadata.grammar_point));
+  const [transcript, setTranscript] = useState({
+    en: languageValue(originalTranscript.en),
+    bn: languageValue(originalTranscript.bn),
+    ja: languageValue(originalTranscript.ja),
+  });
   const [prompt, setPrompt] = useState(() => toBlockDrafts(question.prompt, "prompt"));
   const [options, setOptions] = useState<OptionDraft[]>(() => (Array.isArray(question.options) ? question.options : []).map((option, index) => {
     const row = recordOf(option);
@@ -241,6 +252,17 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [
       setError("Supabase is not configured for this session.");
       return;
     }
+    const nextMetadata: Record<string, unknown> = { ...originalMetadata, schema_version: 3 };
+    if (grammarPoint.trim()) nextMetadata.grammar_point = grammarPoint.trim();
+    else delete nextMetadata.grammar_point;
+    const nextTranscript = {
+      ...(transcript.en.trim() ? { en: transcript.en.trim() } : {}),
+      ...(transcript.bn.trim() ? { bn: transcript.bn.trim() } : {}),
+      ...(transcript.ja.trim() ? { ja: transcript.ja.trim() } : {}),
+    };
+    if (Object.keys(nextTranscript).length) nextMetadata.transcript = nextTranscript;
+    else delete nextMetadata.transcript;
+
     setBusy(true);
     const { error: saveError } = await supabase.rpc("update_question_draft", {
       p_question_id: question.id,
@@ -257,6 +279,8 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [
       p_source_type: sourceType,
       p_source_reference: sourceReference.trim() || null,
       p_rights_notes: rightsNotes.trim() || null,
+      p_stimulus: stimulusText.trim() ? [{ type: "text", text: stimulusText.trim() }] : null,
+      p_metadata: nextMetadata,
     });
     if (saveError) {
       setBusy(false);
@@ -330,6 +354,8 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [
         <label>Source type<select value={sourceType} onChange={(event) => { setSourceType(event.target.value); edit(); }}><option value="original">Original</option><option value="licensed">Licensed</option><option value="public_domain">Public domain</option><option value="permission_granted">Permission granted</option><option value="unconfirmed_reference">Unconfirmed reference · draft only</option></select></label>
       </div>
 
+      <label>Passage, dialogue, or scenario <span className="field-optional">Optional</span><textarea rows={3} maxLength={4000} value={stimulusText} onChange={(event) => { setStimulusText(event.target.value); edit(); }} placeholder="Shared passage or listening/reading context shown above the prompt." /></label>
+
       <ContentBlocksEditor label="Question prompt" blocks={prompt} onChange={setPrompt} onEdit={edit} />
 
       <label>Skill tags<input required maxLength={240} value={tags} onChange={(event) => { setTags(event.target.value); edit(); }} /><span className="field-hint">Separate one to eight tags with commas, such as vocabulary, kanji-reading.</span></label>
@@ -340,23 +366,33 @@ export function QuestionDraftEditor({ question, answerKey, skillTags, assets = [
           <div className="question-choice-editor__item" key={`choice-${index}`}>
             <div className="question-choice-editor__heading"><strong>Choice {index + 1}</strong><label>Choice ID<input required maxLength={80} value={option.id} onChange={(event) => updateOption(index, { id: event.target.value })} /></label><button className="text-link" type="button" aria-label={`Remove choice ${index + 1}`} disabled={options.length <= 2} onClick={() => { setOptions((current) => current.filter((_, choiceIndex) => choiceIndex !== index)); edit(); }}>Remove choice</button></div>
             <ContentBlocksEditor label={`Choice ${option.id || index + 1} content`} blocks={option.blocks} onChange={(blocks) => updateOption(index, { blocks })} onEdit={edit} />
-            {option.id !== correctOption ? <details className="question-authoring-form__advanced"><summary>Explain why option {option.id || index + 1} is wrong <span>Optional · English, Bangla and Japanese</span></summary>
+            <details className="question-authoring-form__advanced" open><summary>{option.id === correctOption ? `Explain why option ${option.id || index + 1} is correct` : `Explain why option ${option.id || index + 1} is wrong`} <span>English, Bangla and Japanese</span></summary>
               <div className="workflow-form__row">
                 <label>English<textarea rows={2} maxLength={1000} value={rationales.en[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, en: { ...current.en, [option.id]: event.target.value } })); edit(); }} /></label>
                 <label>Bangla<textarea rows={2} maxLength={1000} lang="bn" value={rationales.bn[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, bn: { ...current.bn, [option.id]: event.target.value } })); edit(); }} /></label>
                 <label>Japanese<textarea rows={2} maxLength={1000} lang="ja" value={rationales.ja[option.id] ?? ""} onChange={(event) => { setRationales((current) => ({ ...current, ja: { ...current.ja, [option.id]: event.target.value } })); edit(); }} /></label>
               </div>
-            </details> : null}
+            </details>
           </div>
         ))}
         <div className="question-choice-editor__actions"><label>Correct answer<select value={correctOption} onChange={(event) => { setCorrectOption(event.target.value); edit(); }}>{previewOptions.map((option) => <option key={option.id} value={option.id}>{option.id}</option>)}</select></label><button className="btn btn--secondary" type="button" disabled={options.length >= 20} onClick={() => { const nextId = String.fromCharCode(65 + options.length); setOptions((current) => [...current, { id: nextId, blocks: [newBlock("text")] }]); edit(); }}>Add answer choice</button></div>
       </fieldset>
 
       <div className="workflow-form__row">
-        <label>Explanation · English<textarea rows={3} maxLength={3000} value={explanation.en} onChange={(event) => { setExplanation((current) => ({ ...current, en: event.target.value })); edit(); }} /></label>
-        <label>Explanation · Japanese<textarea rows={3} maxLength={3000} lang="ja" value={explanation.ja} onChange={(event) => { setExplanation((current) => ({ ...current, ja: event.target.value })); edit(); }} /></label>
-        <label>Explanation · Bangla <span className="field-optional">Optional</span><textarea rows={3} maxLength={3000} lang="bn" value={explanation.bn} onChange={(event) => { setExplanation((current) => ({ ...current, bn: event.target.value })); edit(); }} /></label>
+        <label>Overall explanation · English<textarea rows={3} maxLength={3000} value={explanation.en} onChange={(event) => { setExplanation((current) => ({ ...current, en: event.target.value })); edit(); }} /></label>
+        <label>Overall explanation · Bangla<textarea rows={3} maxLength={3000} lang="bn" value={explanation.bn} onChange={(event) => { setExplanation((current) => ({ ...current, bn: event.target.value })); edit(); }} /></label>
+        <label>Overall explanation · Japanese<textarea rows={3} maxLength={3000} lang="ja" value={explanation.ja} onChange={(event) => { setExplanation((current) => ({ ...current, ja: event.target.value })); edit(); }} /></label>
       </div>
+
+      <details className="question-authoring-form__advanced">
+        <summary>Study notes and audio transcript <span>Optional · Grammar point &amp; localized transcripts</span></summary>
+        <div className="workflow-form__row">
+          <label>Grammar / study point<input maxLength={240} value={grammarPoint} onChange={(event) => { setGrammarPoint(event.target.value); edit(); }} /></label>
+          <label>Transcript · English<textarea rows={2} maxLength={3000} value={transcript.en} onChange={(event) => { setTranscript((current) => ({ ...current, en: event.target.value })); edit(); }} /></label>
+          <label>Transcript · Bangla<textarea rows={2} maxLength={3000} lang="bn" value={transcript.bn} onChange={(event) => { setTranscript((current) => ({ ...current, bn: event.target.value })); edit(); }} /></label>
+          <label>Transcript · Japanese<textarea rows={2} maxLength={3000} lang="ja" value={transcript.ja} onChange={(event) => { setTranscript((current) => ({ ...current, ja: event.target.value })); edit(); }} /></label>
+        </div>
+      </details>
 
       <div className="workflow-form__row">
         <label>Source reference<input maxLength={500} value={sourceReference} onChange={(event) => { setSourceReference(event.target.value); edit(); }} /></label>
