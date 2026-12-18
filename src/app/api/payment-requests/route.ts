@@ -1,5 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { isSameOriginRequest, resolveRequestStepUpAccess } from "@/lib/auth-step-up";
+import { checkRateLimit, clientIpFromRequest, isPhoneVerificationRequired } from "@/lib/auth-security";
 import { paymentRequestSchema } from "@/features/payments/payment-schema";
 
 export const runtime = "nodejs";
@@ -15,6 +16,7 @@ function safeErrorKey(message: string) {
   if (normalized.includes("existing payment request")) return "payment.pendingExists";
   if (normalized.includes("transaction id has already been submitted") || normalized.includes("already verified")) return "payment.duplicateTransaction";
   if (normalized.includes("plan is not available")) return "payment.planUnavailable";
+  if (normalized.includes("restricted to jlpt")) return "payment.levelMismatch";
   if (normalized.includes("confirm that the payment details")) return "payment.confirmAccuracy";
   if (normalized.includes("payment date and time cannot be in the future")) return "payment.dateFuture";
   if (normalized.includes("reference")) return "payment.referenceRequired";
@@ -24,8 +26,22 @@ function safeErrorKey(message: string) {
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) return json(403, { error: "payment.submitError" });
+
   const supabase = await createSupabaseServerClient();
   if (!supabase) return json(503, { error: "payment.unavailable" });
+
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) return json(401, { error: "payment.signInRequired" });
+  const stepUp = await resolveRequestStepUpAccess(supabase);
+  if (stepUp === "required") return json(428, { error: "auth.stepUpRequired" });
+  if (stepUp === "unavailable") return json(503, { error: "auth.stepUpUnavailable" });
+  if (isPhoneVerificationRequired() && (!user.phone || !user.phone_confirmed_at)) {
+    return json(403, { error: "auth.phoneVerificationRequired" });
+  }
+
+  const limit = checkRateLimit("payment-request", `${user.id}:${clientIpFromRequest(request)}`, 8, 15 * 60 * 1000);
+  if (!limit.allowed) return json(429, { error: "payment.submitError" });
 
   let body: unknown;
   try {
@@ -39,12 +55,6 @@ export async function POST(request: Request) {
   const parsed = paymentRequestSchema.safeParse(body);
   if (!parsed.success) return json(400, { error: "payment.validationError" });
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || !user) return json(401, { error: "payment.signInRequired" });
-  const stepUp = await resolveRequestStepUpAccess(supabase);
-  if (stepUp === "required") return json(428, { error: "auth.stepUpRequired" });
-  if (stepUp === "unavailable") return json(503, { error: "auth.stepUpUnavailable" });
-
   const input = parsed.data;
   const { data, error } = await supabase.rpc("create_payment_request", {
     p_plan_id: input.planId,
@@ -56,6 +66,7 @@ export async function POST(request: Request) {
     p_request_note: input.note || null,
     p_terms_confirmed: input.termsConfirmed,
     p_idempotency_key: input.idempotencyKey,
+    p_target_level: input.targetLevel,
   });
 
   if (error || typeof data !== "string") {
@@ -79,6 +90,11 @@ export async function POST(request: Request) {
     id: saved.id,
     amount: saved.amount,
     currency: saved.currency,
+    targetLevel: typeof saved.target_level === "string"
+      ? saved.target_level
+      : typeof snapshot.target_level === "string"
+        ? snapshot.target_level
+        : input.targetLevel,
     planName: typeof snapshot.name === "string" ? snapshot.name : "",
     planNameBn: typeof snapshot.name_bn === "string" ? snapshot.name_bn : "",
     durationDays: typeof snapshot.duration_days === "number" ? snapshot.duration_days : Number(snapshot.duration_days) || 0,
