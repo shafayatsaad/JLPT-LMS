@@ -47,13 +47,35 @@ export async function resolveStepUpAccess(supabase: ServerClient, deviceToken?: 
   return "ready";
 }
 
+function configuredSiteOrigin(): string | null {
+  const raw = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function isSameOriginRequest(request: Request) {
   const origin = request.headers.get("origin");
-  const expectedOrigin = new URL(request.url).origin;
+  const requestOrigin = new URL(request.url).origin;
+  const siteOrigin = configuredSiteOrigin();
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const trustedOrigins = new Set<string>([requestOrigin]);
+  if (siteOrigin) {
+    trustedOrigins.add(siteOrigin);
+    // Allow reverse-proxy requests whose forwarded host matches the configured public site host.
+    if (forwardedHost && forwardedProto && forwardedHost === new URL(siteOrigin).host) {
+      trustedOrigins.add(`${forwardedProto}://${forwardedHost}`);
+    }
+  }
+
   if (origin) {
     try {
       const originValue = new URL(origin).origin;
-      if (originValue === expectedOrigin) return true;
+      if (trustedOrigins.has(originValue)) return true;
       if (request.headers.get("sec-fetch-site") !== "same-origin") return false;
       const referer = request.headers.get("referer");
       if (!referer) return false;
@@ -69,7 +91,7 @@ export function isSameOriginRequest(request: Request) {
   const referer = request.headers.get("referer");
   if (!referer) return false;
   try {
-    return new URL(referer).origin === expectedOrigin;
+    return trustedOrigins.has(new URL(referer).origin);
   } catch {
     return false;
   }
