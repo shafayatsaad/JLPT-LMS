@@ -298,13 +298,12 @@ test("N5 preview remains a demo and the account form offers Google", async ({ pa
   await expect(page.locator('input[autocomplete="one-time-code"]')).toHaveCount(0);
 });
 
-test("Google and email account creation do not require a phone number", async ({ page }) => {
+test("Account creation requires a unique mobile number and supports Google post-signup verification", async ({ page }) => {
   await page.goto("/auth/register");
   const phoneInput = page.locator('input[type="tel"][autocomplete="tel"]');
-  if (await phoneInput.count()) await expect(phoneInput).not.toHaveAttribute("required", "");
+  await expect(phoneInput).toHaveAttribute("required", "");
   await expect(page.getByRole("button", { name: /google/i })).toBeVisible();
-  await expect(page.getByText(/email and Google do not require a phone number/i)).toBeVisible();
-  await expect(page.getByText(/required for every account, including Google/i)).toHaveCount(0);
+  await expect(page.getByText(/one account and is verified after signup/i)).toBeVisible();
 });
 
 test("local learner can sign in, reach the dashboard, and sign out", async ({ page }) => {
@@ -384,7 +383,7 @@ test("learner exam library and practice load from Docker and keep the compact fo
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.locator(".local-demo-banner")).toContainText("Payments are simulated; no money is sent.");
 
-  for (const [path, heading] of [["/exams", "Exam library"], ["/practice", "Practice a skill"]]) {
+  for (const [path, heading] of [["/exams", "Exam library"], ["/practice", "Exam mistake quiz"]]) {
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
     await expect(page.getByText(/could not load|migration 015|unavailable/i)).toHaveCount(0);
