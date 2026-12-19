@@ -1,6 +1,6 @@
 begin;
 
-select plan(18);
+select plan(21);
 
 insert into auth.users (id, email)
 values
@@ -77,6 +77,55 @@ update public.exam_forms
 set status = 'published', is_frozen = true, published_at = now()
 where id = '99000000-0000-4000-8000-000000000008';
 
+insert into public.exam_blueprints (id, level, version, status, created_by)
+values ('99000000-0000-4000-8000-000000000024', 'N4', 990, 'draft', '99000000-0000-4000-8000-000000000002');
+
+insert into public.blueprint_slots (
+  id, blueprint_id, slot_order, test_section_code, score_category_code, item_type_code,
+  question_quota, section_duration_seconds
+)
+values (
+  '99000000-0000-4000-8000-000000000025', '99000000-0000-4000-8000-000000000024',
+  1, 'vocabulary', 'language-knowledge-reading', 'kanji_reading', 1, 120
+);
+
+update public.exam_blueprints set status = 'approved'
+where id = '99000000-0000-4000-8000-000000000024';
+
+insert into public.questions (
+  id, content_key, revision, level, test_section_code, score_category_code, item_type_code,
+  prompt, options, status, authored_by, rights_notes
+)
+values (
+  '99000000-0000-4000-8000-000000000026', '99000000-0000-4000-8000-000000000027', 1,
+  'N4', 'vocabulary', 'language-knowledge-reading', 'kanji_reading',
+  '[{"type":"text","text":"「山」は何と読みますか。"}]'::jsonb,
+  '[{"id":"A","content":[{"type":"text","text":"やま"}]},{"id":"B","content":[{"type":"text","text":"かわ"}]}]'::jsonb,
+  'eligible_for_exam', '99000000-0000-4000-8000-000000000002', 'Original test fixture.'
+);
+
+insert into public.question_answer_keys (question_id, correct_option_id, explanation)
+values ('99000000-0000-4000-8000-000000000026', 'A', '{"correctAnswer":"山 is read やま."}'::jsonb);
+
+insert into public.exam_forms (
+  id, blueprint_id, level, form_code, version, status, is_frozen, published_at, access_tier, created_by
+)
+values (
+  '99000000-0000-4000-8000-000000000028', '99000000-0000-4000-8000-000000000024',
+  'N4', 'N4-PREMIUM-WORKFLOW-TEST', 990, 'draft', false, null, 'premium',
+  '99000000-0000-4000-8000-000000000002'
+);
+
+insert into public.exam_form_items (id, exam_form_id, question_id, position)
+values (
+  '99000000-0000-4000-8000-000000000029', '99000000-0000-4000-8000-000000000028',
+  '99000000-0000-4000-8000-000000000026', 1
+);
+
+update public.exam_forms
+set status = 'published', is_frozen = true, published_at = now()
+where id = '99000000-0000-4000-8000-000000000028';
+
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"99000000-0000-4000-8000-000000000001","role":"authenticated"}';
 set local request.jwt.claim.sub = '99000000-0000-4000-8000-000000000001';
@@ -91,7 +140,7 @@ create temporary table premium_first_request on commit drop as
 select public.create_payment_request(
   '99000000-0000-4000-8000-000000000003', 'Workflow Learner', '00000000000',
   'PREMIUM-WORKFLOW-001', null, now(), 'Local test purchase', true,
-  '99000000-0000-4000-8000-000000000011'
+  '99000000-0000-4000-8000-000000000011', 'N5'::public.jlpt_level
 ) as id;
 
 select is(
@@ -106,7 +155,7 @@ select is(
   public.create_payment_request(
     '99000000-0000-4000-8000-000000000003', 'Workflow Learner', '00000000000',
     'PREMIUM-WORKFLOW-IGNORED', null, now(), 'Retry same key', true,
-    '99000000-0000-4000-8000-000000000011'
+    '99000000-0000-4000-8000-000000000011', 'N5'::public.jlpt_level
   ), (select id from premium_first_request), 'retrying checkout with its idempotency key returns one request'
 );
 
@@ -164,11 +213,17 @@ select is(
   1, 'the purchased learner enters the first timed exam section'
 );
 
+select throws_ok(
+  $$select public.start_exam_attempt('99000000-0000-4000-8000-000000000028', '99000000-0000-4000-8000-000000000030')$$,
+  'P0001', 'Premium access is required for this exam',
+  'an N5 premium entitlement does not unlock N4 premium mocks'
+);
+
 create temporary table premium_second_request on commit drop as
 select public.create_payment_request(
   '99000000-0000-4000-8000-000000000003', 'Workflow Learner', '00000000000',
   'PREMIUM-WORKFLOW-002', null, now(), 'Second local test purchase', true,
-  '99000000-0000-4000-8000-000000000013'
+  '99000000-0000-4000-8000-000000000013', 'N5'::public.jlpt_level
 ) as id;
 
 reset role;
@@ -189,11 +244,42 @@ select is(
    from public.user_entitlements first
    join public.user_entitlements second on second.source_payment_submission_id = (select id from premium_second_request)
    where first.source_payment_submission_id = (select id from premium_first_request)),
-  true, 'a later purchase begins when the existing premium period expires'
+  true, 'a later same-level purchase begins when the existing entitlement for that level expires'
 );
 select is(
   (select extract(epoch from (ends_at - starts_at))::integer from public.user_entitlements where source_payment_submission_id = (select id from premium_second_request)),
   30 * 86400, 'the second purchase also retains its full selected duration'
+);
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"99000000-0000-4000-8000-000000000001","role":"authenticated"}';
+set local request.jwt.claim.sub = '99000000-0000-4000-8000-000000000001';
+create temporary table premium_n4_request on commit drop as
+select public.create_payment_request(
+  '99000000-0000-4000-8000-000000000003', 'Workflow Learner', '00000000000',
+  'PREMIUM-WORKFLOW-N4', null, now(), 'Single-level N4 purchase', true,
+  '99000000-0000-4000-8000-000000000031', 'N4'::public.jlpt_level
+) as id;
+
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"99000000-0000-4000-8000-000000000002","role":"authenticated","aal":"aal2"}';
+set local request.jwt.claim.sub = '99000000-0000-4000-8000-000000000002';
+select public.review_payment_request(
+  (select id from premium_n4_request), 'approve', 'Verified N4 purchase', null, null, null
+);
+
+reset role;
+select is(
+  (select target_level::text from public.user_entitlements where source_payment_submission_id = (select id from premium_n4_request)),
+  'N4', 'approved purchase records its chosen single target level'
+);
+select is(
+  (select n4.starts_at < n5.ends_at
+   from public.user_entitlements n4
+   join public.user_entitlements n5 on n5.source_payment_submission_id = (select id from premium_second_request)
+   where n4.source_payment_submission_id = (select id from premium_n4_request)),
+  true, 'unlocking a different JLPT level starts immediately rather than queuing behind another level'
 );
 
 set local role authenticated;
