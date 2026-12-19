@@ -125,6 +125,31 @@ export const jlptFormats: Record<JlptLevel, JlptLevelFormat> = {
 
 export const jlptLevels = Object.keys(jlptFormats) as JlptLevel[];
 
+/**
+ * Normalizes a section identifier (`vocabulary`, `language_knowledge_vocabulary`,
+ * `grammar-reading`, `listening`, etc.) and returns its official JLPT timed section
+ * duration in seconds for the given level.
+ */
+export function sectionDurationSecondsFor(level: JlptLevel, sectionCode: string): number {
+  const normalized = sectionCode.trim().toLowerCase().replaceAll("-", "_");
+  const sections = jlptFormats[level].sections;
+
+  if (normalized.startsWith("listening")) {
+    return (sections.find((section) => section.code === "listening")?.minutes ?? 30) * 60;
+  }
+
+  if (normalized === "vocabulary" || normalized === "language_knowledge_vocabulary") {
+    const match = sections.find((section) => section.code === "vocabulary") ?? sections[0];
+    return match.minutes * 60;
+  }
+
+  const combinedOrGrammar =
+    sections.find(
+      (section) => section.code === "grammar-reading" || section.code === "language-knowledge-reading",
+    ) ?? sections[0];
+  return combinedOrGrammar.minutes * 60;
+}
+
 /** Database item type identifiers use snake_case, while authored manifests may use readable kebab-case. */
 export function normalizeItemTypeCode(value: string) {
   return value.trim().toLowerCase().replaceAll("-", "_");
