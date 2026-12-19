@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useLocale } from "@/components/i18n/locale-provider";
+import { normalizePhoneE164, safeNextPath as strictSafeNextPath, validatePasswordStrength } from "@/lib/auth-security";
 import type { MessageKey } from "@/lib/i18n";
 
 type AuthMode = "register" | "login" | "recovery" | "update-password";
@@ -18,15 +19,12 @@ function parseIdentifier(value: string): Identifier | null {
       : null;
   }
 
-  const phone = trimmed.replace(/[\s().-]/g, "");
-  return /^\+[1-9]\d{7,14}$/.test(phone) ? { kind: "phone", phone } : null;
+  const phone = normalizePhoneE164(trimmed);
+  return phone ? { kind: "phone", phone } : null;
 }
 
 function safeNextPath(defaultPath = "/dashboard") {
-  const value = new URLSearchParams(window.location.search).get("next") ?? defaultPath;
-  return value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")
-    ? value
-    : defaultPath;
+  return strictSafeNextPath(new URLSearchParams(window.location.search).get("next"), defaultPath);
 }
 
 function callbackUrl(next: string) {
@@ -65,13 +63,13 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
       "recovery-session-missing": "auth.notice.recovery",
     };
     const hashParams = new URLSearchParams(window.location.hash.slice(1));
-    const message = hashParams.has("error") || hashParams.has("error_code")
+    const noticeMessage = hashParams.has("error") || hashParams.has("error_code")
       ? t("auth.notice.failed")
       : notice && messages[notice]
         ? t(messages[notice])
         : "";
-    if (!message) return;
-    const timer = window.setTimeout(() => setError(message), 0);
+    if (!noticeMessage) return;
+    const timer = window.setTimeout(() => setError(noticeMessage), 0);
     return () => window.clearTimeout(timer);
   }, [phoneEnabled, t]);
 
@@ -80,13 +78,6 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
     setMessage("");
     setError("");
     setBusy(true);
-
-    const supabase = createSupabaseBrowserClient();
-    if (!supabase) {
-      setError(t("auth.error.supabase"));
-      setBusy(false);
-      return;
-    }
 
     const next = mode === "recovery" ? "/auth/update-password" : safeNextPath(defaultNext);
     const redirectTo = callbackUrl(next);
@@ -100,9 +91,13 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
 
     try {
       if (mode === "register") {
-        if (!parsed || (parsed.kind === "phone" && !phoneEnabled)) throw new Error(t("auth.error.signupEmailOnly"));
+        if (!parsed || (parsed.kind === "phone" && !phoneEnabled)) {
+          throw new Error(t("auth.error.signupEmailOnly"));
+        }
 
         if (signupPending === "email" && parsed.kind === "email") {
+          const supabase = createSupabaseBrowserClient();
+          if (!supabase) throw new Error(t("auth.error.supabase"));
           const { error: authError } = await supabase.auth.resend({
             type: "signup",
             email: parsed.email,
@@ -114,6 +109,8 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
         }
 
         if (signupPending === "phone" && parsed.kind === "phone") {
+          const supabase = createSupabaseBrowserClient();
+          if (!supabase) throw new Error(t("auth.error.supabase"));
           const { error: authError } = await supabase.auth.verifyOtp({
             phone: parsed.phone,
             token: verificationCode.trim(),
@@ -124,45 +121,79 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
           return;
         }
 
-        const normalizedSignupPhone = signupPhone.trim().replace(/[\s().-]/g, "");
-        if (normalizedSignupPhone && !/^\+[1-9]\d{7,14}$/.test(normalizedSignupPhone)) {
-          throw new Error("Enter a phone number in international format, for example +8801XXXXXXXXX.");
+        const passwordCheck = validatePasswordStrength(password);
+        if (!passwordCheck.ok) {
+          throw new Error(
+            passwordCheck.reason === "length"
+              ? "Password must be at least 8 characters."
+              : passwordCheck.reason === "common"
+                ? "Choose a stronger password."
+                : "Password must include at least one letter and one number.",
+          );
         }
-        if (parsed.kind === "phone" && !normalizedSignupPhone) {
-          throw new Error("Enter a phone number for SMS verification.");
+
+        const normalizedSignupPhone = normalizePhoneE164(signupPhone);
+        if (!normalizedSignupPhone) {
+          throw new Error("Enter a valid mobile number in international format, for example +8801XXXXXXXXX.");
         }
         if (parsed.kind === "phone" && parsed.phone !== normalizedSignupPhone) {
           throw new Error("For phone-based account creation, the sign-in and verification numbers must match.");
         }
-        const metadata = { display_name: displayName.trim(), target_level: targetLevel || null, ui_language: language, ...(normalizedSignupPhone ? { phone_number: normalizedSignupPhone } : {}) };
-        const signup = parsed.kind === "email"
-          ? await supabase.auth.signUp({
-              email: parsed.email,
-              password,
-              options: { emailRedirectTo: redirectTo, data: metadata },
-            })
-          : await supabase.auth.signUp({
-              phone: parsed.phone,
-              password,
-              options: { channel: "sms", data: metadata },
-            });
 
-        if (signup.error) throw signup.error;
-        if (signup.data.session) {
-          window.location.assign("/dashboard");
+        const response = await fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identifier: parsed.kind === "email" ? parsed.email : parsed.phone,
+            password,
+            displayName: displayName.trim(),
+            targetLevel,
+            uiLanguage: language,
+            phone: normalizedSignupPhone,
+            redirectTo,
+          }),
+          cache: "no-store",
+        });
+
+        const result = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          kind?: "email" | "phone";
+          hasSession?: boolean;
+        };
+        if (!response.ok) {
+          throw new Error(result.error || t("auth.error.generic"));
+        }
+
+        if (result.hasSession) {
+          window.location.assign(next);
           return;
         }
 
-        setSignupPending(parsed.kind);
-        setMessage(t(parsed.kind === "email" ? "auth.message.welcomeEmail" : "auth.message.welcomePhone"));
+        const pendingKind = result.kind ?? parsed.kind;
+        setSignupPending(pendingKind);
+        setMessage(t(pendingKind === "email" ? "auth.message.welcomeEmail" : "auth.message.welcomePhone"));
       } else if (mode === "login") {
-        if (!parsed || (parsed.kind === "phone" && !phoneEnabled)) throw new Error(t("auth.error.identifierEmail"));
-        const credentials = parsed.kind === "email"
-          ? await supabase.auth.signInWithPassword({ email: parsed.email, password })
-          : await supabase.auth.signInWithPassword({ phone: parsed.phone, password });
-        if (credentials.error) throw credentials.error;
+        if (!parsed || (parsed.kind === "phone" && !phoneEnabled)) {
+          throw new Error(t("auth.error.identifierEmail"));
+        }
+
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identifier: parsed.kind === "email" ? parsed.email : parsed.phone,
+            password,
+          }),
+          cache: "no-store",
+        });
+        const result = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!response.ok || !result.ok) {
+          throw new Error(result.error || "Invalid login credentials");
+        }
         window.location.assign(safeNextPath(defaultNext));
       } else if (mode === "recovery") {
+        const supabase = createSupabaseBrowserClient();
+        if (!supabase) throw new Error(t("auth.error.supabase"));
         if (!parsed || (parsed.kind === "phone" && !phoneEnabled)) throw new Error(t("auth.error.recoveryEmailOnly"));
         if (parsed.kind === "email") {
           const { error: authError } = await supabase.auth.resetPasswordForEmail(parsed.email, { redirectTo });
@@ -187,6 +218,12 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
           setMessage(t("auth.message.recoveryCode"));
         }
       } else {
+        const passwordCheck = validatePasswordStrength(password);
+        if (!passwordCheck.ok) {
+          throw new Error("Password must be at least 8 characters and include letters and numbers.");
+        }
+        const supabase = createSupabaseBrowserClient();
+        if (!supabase) throw new Error(t("auth.error.supabase"));
         const { error: authError } = await supabase.auth.updateUser({ password });
         if (authError) throw authError;
         router.replace("/account?notice=password-updated");
@@ -253,8 +290,6 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
   const needsIdentifier = mode !== "update-password";
   const needsPassword = registering || mode === "login" || mode === "update-password";
   const allowGoogle = mode === "login" || registering;
-  const signupIdentifier = registering ? parseIdentifier(identifier) : null;
-  const phoneVerificationRequired = registering && phoneEnabled && signupIdentifier?.kind === "phone";
 
   return (
     <form className="auth-form" onSubmit={submit}>
@@ -264,11 +299,11 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
             {t("auth.field.name")} <span className="field-optional">{t("auth.field.optional")}</span>
             <input autoComplete="name" maxLength={80} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
           </label>
-          {phoneEnabled ? <label>
-            {t("auth.field.phoneNumber")} <span className={phoneVerificationRequired ? "field-required" : "field-optional"}>{phoneVerificationRequired ? t("auth.field.requiredForPhone") : t("auth.field.optional")}</span>
-            <input required={phoneVerificationRequired} type="tel" autoComplete="tel" inputMode="tel" maxLength={24} placeholder="+8801XXXXXXXXX" value={signupPhone} onChange={(event) => setSignupPhone(event.target.value)} />
+          <label>
+            {t("auth.field.phoneNumber")} <span className="field-required">{t("auth.field.phoneRequired")}</span>
+            <input required type="tel" autoComplete="tel" inputMode="tel" maxLength={24} placeholder="+8801XXXXXXXXX" value={signupPhone} onChange={(event) => setSignupPhone(event.target.value)} />
             <span className="field-hint">{t("auth.field.phoneHint")}</span>
-          </label> : null}
+          </label>
           <label>
             {t("auth.field.target")} <span className="field-optional">{t("auth.field.optional")}</span>
             <select value={targetLevel} onChange={(event) => setTargetLevel(event.target.value)}>
@@ -294,13 +329,13 @@ export function AuthForm({ mode, defaultNext = "/dashboard" }: { mode: AuthMode;
               setRecoveryPhonePending(false);
             }}
           />
-          {mode !== "recovery" && mode !== "login" && <span className="field-hint">{phoneEnabled ? t("auth.field.phoneHint") : t("auth.field.emailHint")}</span>}
+          {mode !== "recovery" && mode !== "login" && <span className="field-hint">{t("auth.field.emailHint")}</span>}
         </label>
       )}
       {needsPassword && (
         <label>
           {mode === "update-password" ? t("auth.field.newPassword") : t("auth.field.password")}
-          <input required type="password" minLength={8} autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} />
+          <input required type="password" minLength={8} maxLength={128} autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} />
           {mode !== "login" && <span className="field-hint">{t("auth.field.passwordHint")}</span>}
         </label>
       )}
