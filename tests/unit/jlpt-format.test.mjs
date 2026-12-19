@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { jlptFormats, jlptLevels } from "../../src/lib/jlpt-format.ts";
+import { jlptFormats, jlptLevels, sectionDurationSecondsFor } from "../../src/lib/jlpt-format.ts";
 
 test("JLPT format data covers N1 through N5 with valid timed sections", () => {
   assert.deepEqual(jlptLevels, ["N1", "N2", "N3", "N4", "N5"]);
@@ -28,4 +28,33 @@ test("verified section-time totals remain aligned to the current JLPT matrix", (
   );
 
   assert.deepEqual(totals, { N1: 165, N2: 155, N3: 140, N4: 115, N5: 90 });
+
+  assert.deepEqual(
+    jlptFormats.N5.sections.map((section) => [section.code, section.minutes]),
+    [["vocabulary", 20], ["grammar-reading", 40], ["listening", 30]],
+  );
+  assert.deepEqual(
+    jlptFormats.N4.sections.map((section) => [section.code, section.minutes]),
+    [["vocabulary", 25], ["grammar-reading", 55], ["listening", 35]],
+  );
+  assert.deepEqual(
+    jlptFormats.N3.sections.map((section) => [section.code, section.minutes]),
+    [["vocabulary", 30], ["grammar-reading", 70], ["listening", 40]],
+  );
+  assert.deepEqual(
+    jlptFormats.N2.sections.map((section) => [section.code, section.minutes]),
+    [["language-knowledge-reading", 105], ["listening", 50]],
+  );
+  assert.deepEqual(
+    jlptFormats.N1.sections.map((section) => [section.code, section.minutes]),
+    [["language-knowledge-reading", 110], ["listening", 55]],
+  );
+
+  assert.equal(sectionDurationSecondsFor("N5", "language_knowledge_vocabulary"), 1200);
+  assert.equal(sectionDurationSecondsFor("N5", "grammar_reading"), 2400);
+  assert.equal(sectionDurationSecondsFor("N5", "listening"), 1800);
+  assert.equal(sectionDurationSecondsFor("N4", "language-knowledge-vocabulary"), 1500);
+  assert.equal(sectionDurationSecondsFor("N3", "grammar-reading"), 4200);
+  assert.equal(sectionDurationSecondsFor("N2", "language-knowledge-reading"), 6300);
+  assert.equal(sectionDurationSecondsFor("N1", "listening"), 3300);
 });
