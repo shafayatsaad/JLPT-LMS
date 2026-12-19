@@ -47,9 +47,13 @@ test("demo tunnel switch cannot mark an unrelated public Supabase project local"
 test("only the shared test admin skips staff MFA in the explicit remote demo", () => {
   process.env.LOCAL_DEMO_ACCOUNTS_ENABLED = "true";
   process.env.LOCAL_DEMO_PUBLIC_TUNNEL_ENABLED = "true";
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://warm-origami.trycloudflare.com/supabase";
   assert.equal(canSkipMfaForSharedRemoteDemoAdmin("public-admin@n5.test"), true);
   assert.equal(canSkipMfaForSharedRemoteDemoAdmin("admin@n5.test"), false);
   assert.equal(canSkipMfaForSharedRemoteDemoAdmin("student@n5.test"), false);
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://project.supabase.co";
+  assert.equal(canSkipMfaForSharedRemoteDemoAdmin("public-admin@n5.test"), false);
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://warm-origami.trycloudflare.com/supabase";
   process.env.LOCAL_DEMO_PUBLIC_TUNNEL_ENABLED = "false";
   assert.equal(canSkipMfaForSharedRemoteDemoAdmin("public-admin@n5.test"), false);
 });
