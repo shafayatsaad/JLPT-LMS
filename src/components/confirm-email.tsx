@@ -1,14 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { safeNextPath } from "@/lib/auth-security";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useLocale } from "@/components/i18n/locale-provider";
-
-function safeNext(value: string | null) {
-  return value?.startsWith("/") && !value.startsWith("//") && !value.includes("\\")
-    ? value
-    : "/dashboard";
-}
 
 export function ConfirmEmail() {
   const { t } = useLocale();
@@ -43,7 +38,7 @@ export function ConfirmEmail() {
     try {
       const { error: authError } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: tokenType });
       if (authError) throw authError;
-      window.location.assign(safeNext(params.get("next")));
+      window.location.assign(safeNextPath(params.get("next"), "/dashboard"));
     } catch {
       setError(t("auth.confirm.expired"));
       setBusy(false);
