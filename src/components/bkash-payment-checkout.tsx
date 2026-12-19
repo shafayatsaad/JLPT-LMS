@@ -38,6 +38,7 @@ type SubmissionReceipt = {
   id: string;
   amount: number | string;
   currency: string;
+  targetLevel: string;
   planName: string;
   planNameBn: string;
   durationDays: number;
@@ -45,9 +46,12 @@ type SubmissionReceipt = {
   receiptAttached: boolean;
 };
 
+const checkoutLevels = ["N5", "N4", "N3", "N2", "N1"] as const;
+type CheckoutLevel = (typeof checkoutLevels)[number];
+
 const knownErrors = new Set([
   "payment.signInRequired", "payment.checkoutClosed", "payment.pendingExists", "payment.duplicateTransaction",
-  "payment.planUnavailable", "payment.confirmAccuracy", "payment.referenceRequired", "payment.senderInvalid",
+  "payment.planUnavailable", "payment.levelMismatch", "payment.confirmAccuracy", "payment.referenceRequired", "payment.senderInvalid",
   "payment.transactionInvalid", "payment.dateFuture", "payment.validationError", "payment.submitError", "payment.unavailable",
   "payment.receiptTooLarge", "payment.receiptTypeInvalid", "payment.receiptFileInvalid", "payment.receiptUploadFailed", "payment.receiptUnavailable",
 ]);
@@ -102,11 +106,26 @@ function todayInTimeZone(timeZone: string) {
   }
 }
 
-export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode = false, nextPath = "/exams" }: { options: PaymentCheckoutOptions | null; setupError: boolean; timeZone: string; demoMode?: boolean; nextPath?: string }) {
+export function BkashPaymentCheckout({
+  options,
+  setupError,
+  timeZone,
+  demoMode = false,
+  nextPath = "/exams",
+  initialLevel = "N5",
+}: {
+  options: PaymentCheckoutOptions | null;
+  setupError: boolean;
+  timeZone: string;
+  demoMode?: boolean;
+  nextPath?: string;
+  initialLevel?: CheckoutLevel;
+}) {
   const { language, t } = useLocale();
   const numberLocale = language === "bn" ? "bn-BD" : "en";
   const maximumPaymentDate = todayInTimeZone(timeZone);
   const [planId, setPlanId] = useState(options?.plans[0]?.id ?? "");
+  const [targetLevel, setTargetLevel] = useState<CheckoutLevel>(initialLevel);
   const [senderName, setSenderName] = useState("");
   const [senderNumber, setSenderNumber] = useState("");
   const [transactionId, setTransactionId] = useState("");
@@ -122,6 +141,13 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
   const [receipt, setReceipt] = useState<SubmissionReceipt | null>(null);
   const idempotencyKey = useRef<string | null>(null);
   const selectedPlan = options?.plans.find((plan) => plan.id === planId) ?? options?.plans[0];
+  const rawPlanAllowedLevel = typeof selectedPlan?.features?.allowed_level === "string"
+    ? selectedPlan.features.allowed_level.toUpperCase()
+    : "";
+  const lockedLevel = (checkoutLevels as readonly string[]).includes(rawPlanAllowedLevel)
+    ? (rawPlanAllowedLevel as CheckoutLevel)
+    : null;
+  const effectiveLevel: CheckoutLevel = lockedLevel ?? targetLevel;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -137,6 +163,7 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
     }
     const payload = {
       planId: selectedPlan.id,
+      targetLevel: effectiveLevel,
       senderName,
       senderNumber,
       transactionId,
@@ -161,7 +188,7 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
         body: JSON.stringify(parsed.data),
         cache: "no-store",
       });
-      const result = await response.json() as { id?: string; error?: string; amount?: number | string; currency?: string; planName?: string; planNameBn?: string; durationDays?: number; transactionMasked?: string };
+      const result = await response.json() as { id?: string; error?: string; amount?: number | string; currency?: string; targetLevel?: string; planName?: string; planNameBn?: string; durationDays?: number; transactionMasked?: string };
       if (!response.ok || !result.id) {
         const resultKey = result.error && knownErrors.has(result.error) ? result.error as MessageKey : "payment.submitError";
         setErrorKey(resultKey);
@@ -188,6 +215,7 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
         id: result.id,
         amount: result.amount ?? selectedPlan.price,
         currency: result.currency ?? selectedPlan.currency,
+        targetLevel: result.targetLevel ?? effectiveLevel,
         planName: result.planName ?? selectedPlan.name,
         planNameBn: result.planNameBn ?? selectedPlan.name_bn,
         durationDays: result.durationDays ?? selectedPlan.duration_days,
@@ -220,7 +248,7 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
         <p className="status-chip">{t("payments.status.pending")}</p>
         <h2>{t("payment.confirmationTitle")}</h2>
         <p>{t("payment.requestNumber", { id: receipt.id })}</p>
-        <p>{language === "bn" ? receipt.planNameBn : receipt.planName} · {t("pricing.days", { count: new Intl.NumberFormat(numberLocale).format(receipt.durationDays) })} · {formatAmount(receipt.amount, receipt.currency, language)}</p>
+        <p>{language === "bn" ? receipt.planNameBn : receipt.planName} · JLPT {receipt.targetLevel} · {t("pricing.days", { count: new Intl.NumberFormat(numberLocale).format(receipt.durationDays) })} · {formatAmount(receipt.amount, receipt.currency, language)}</p>
         <p>{t("payment.maskedTransaction", { id: receipt.transactionMasked })}</p>
         <p>{t("payment.pendingMessage")}</p>
         {receipt.receiptAttached ? <p className="inline-notice">{t("payment.receiptAttached")}</p> : null}
@@ -256,12 +284,27 @@ export function BkashPaymentCheckout({ options, setupError, timeZone, demoMode =
       </div>
 
       <form className="payment-checkout-form auth-form" onSubmit={(event) => void submit(event)}>
-        <label>{t("payment.plan")}
-          <select required value={selectedPlan?.id ?? ""} onChange={(event) => setPlanId(event.target.value)}>
-            {options.plans.map((plan) => <option key={plan.id} value={plan.id}>{displayPlanName(plan)} · {t("pricing.days", { count: new Intl.NumberFormat(numberLocale).format(plan.duration_days) })}</option>)}
-          </select>
-        </label>
-        {selectedPlan ? <p className="payment-checkout__amount"><strong>{t("payment.expectedAmount")}:</strong> {formatAmount(selectedPlan.price, selectedPlan.currency, language)}</p> : null}
+        <div className="payment-checkout-form__grid">
+          <label>{t("payment.plan")}
+            <select required value={selectedPlan?.id ?? ""} onChange={(event) => setPlanId(event.target.value)}>
+              {options.plans.map((plan) => <option key={plan.id} value={plan.id}>{displayPlanName(plan)} · {t("pricing.days", { count: new Intl.NumberFormat(numberLocale).format(plan.duration_days) })}</option>)}
+            </select>
+          </label>
+          <label>{t("payment.targetLevel")}
+            <select
+              required
+              value={effectiveLevel}
+              disabled={Boolean(lockedLevel)}
+              onChange={(event) => setTargetLevel(event.target.value as CheckoutLevel)}
+            >
+              {checkoutLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>JLPT {lvl}</option>
+              ))}
+            </select>
+            <span className="field-hint">{t("payment.singleLevelHint", { level: effectiveLevel })}</span>
+          </label>
+        </div>
+        {selectedPlan ? <p className="payment-checkout__amount"><strong>{t("payment.expectedAmount")}:</strong> {formatAmount(selectedPlan.price, selectedPlan.currency, language)} · <span>JLPT {effectiveLevel}</span></p> : null}
         <div className="payment-checkout-form__grid">
           <label>{t("payment.senderName")}<input autoComplete="name" maxLength={120} minLength={2} required value={senderName} onChange={(event) => setSenderName(event.target.value)} /></label>
           <label>{t("payment.senderNumber")}<input autoComplete="tel" maxLength={32} minLength={6} inputMode="tel" required value={senderNumber} onChange={(event) => setSenderNumber(event.target.value)} /></label>
