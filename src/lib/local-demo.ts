@@ -19,13 +19,14 @@ export function isLocalDemoEnvironment() {
 }
 
 export function isLocalQaExamFormCode(formCode: string) {
-  // Local fixture runs also created AUDIO/AUTHORING sample forms. Keep all of
-  // those generated records out of the learner library and normal staff queue.
-  return /^(?:DEMO-|N[1-5]-(?:PHASE\d+|AUDIO|AUTHORING)-)/i.test(formCode);
+  // Local fixture runs created PHASE/AUDIO/AUTHORING smoke-test forms. Keep
+  // those generated records out of the learner library and normal staff queue,
+  // while keeping admin-created DEMO-* forms visible.
+  return /^N[1-5]-(?:PHASE\d+|AUDIO|AUTHORING)-/i.test(formCode);
 }
 
 export function canSkipMfaForSharedRemoteDemoAdmin(email: string | null | undefined) {
-  return process.env.LOCAL_DEMO_ACCOUNTS_ENABLED === "true"
+  return isLocalDemoEnvironment()
     && process.env.LOCAL_DEMO_PUBLIC_TUNNEL_ENABLED === "true"
     && email?.toLowerCase() === "public-admin@n5.test";
 }
